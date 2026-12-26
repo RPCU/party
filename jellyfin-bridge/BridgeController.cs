@@ -57,6 +57,10 @@ public sealed class PartyKeyAttribute : Attribute, IAuthorizationFilter
 [Route("PartyBridge")]
 public class BridgeController(ISessionManager sessions, ISyncPlayManager groups, IUserManager users, ILibraryManager library, IApplicationPaths paths) : ControllerBase
 {
+    // Links made by older versions of the sign-in plugin name its provider, not
+    // the issuer: they count for this provider only.
+    private static readonly string Provider = (Environment.GetEnvironmentVariable("PARTY_BRIDGE_PROVIDER") ?? string.Empty).Trim();
+
     private SessionInfo? Find(string id) => sessions.Sessions.FirstOrDefault(s => s.Id == id && s.UserId != Guid.Empty);
 
     /// <summary>The account linked to a sign-in, as the Jellyfin Security plugin wrote it down.</summary>
@@ -75,7 +79,7 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
             {
                 using var doc = JsonDocument.Parse(System.IO.File.ReadAllBytes(file.FullName));
                 if (doc.RootElement.TryGetProperty("SsoLinks", out var links) && links.ValueKind == JsonValueKind.Array
-                    && links.EnumerateArray().Any(l => Text(l, "Subject") == subject && Text(l, "Issuer").TrimEnd('/') == issuer.TrimEnd('/'))
+                    && links.EnumerateArray().Any(l => Text(l, "Subject") == subject && From(l, issuer))
                     && users.GetUserById(id) is { } user)
                 {
                     return new Account(user.Id, user.Username);
@@ -88,6 +92,10 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         }
 
         return NotFound();
+
+        static bool From(JsonElement link, string issuer) => Text(link, "Issuer") is { Length: > 0 } known
+            ? known.TrimEnd('/') == issuer.TrimEnd('/')
+            : Provider.Length > 0 && Text(link, "ProviderId") == Provider;
 
         static string Text(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : string.Empty;
     }

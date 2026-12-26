@@ -49,6 +49,8 @@ A proxy in front must not cut long answers: the page keeps one open.
   data folder.
 - Give Jellyfin `PARTY_BRIDGE_KEY`, 24 characters or more, and RPCU Party the same
   value. The key opens the bridge and nothing else in Jellyfin.
+- If people signed in with an older version of Jellyfin Security, their links have
+  no issuer: set `PARTY_BRIDGE_PROVIDER` to the plugin's id of the same provider.
 - Accounts are matched through the sign-in links that the Jellyfin Security
   plugin keeps, never by name. Sign in to Jellyfin once with the same account.
 
@@ -63,7 +65,7 @@ party start https://youtu.be/…            # prints an invite link
 ```
 
 Pausing or moving in mpv does it for everyone. `--socket` uses an mpv that is
-already open, and `--json` is for desktops that show the party themselves: one
+already open (`party start --at SECONDS LINK` starts from where it is), and `--json` is for desktops that show the party themselves: one
 JSON object per line comes out, commands go in, and it leaves when they end.
 Music then plays without a window. It needs mpv and yt-dlp, and
 plays YouTube only: films open in your Jellyfin app.
@@ -76,7 +78,8 @@ A desktop program follows a party like a page does.
    Open the `url` in the browser; the person approves.
 2. `POST /api/link/claim` `{"secret":"…"}` answers 202 until then, and then once a
    `token`. Send it as `Authorization: Bearer …` from now on.
-3. `GET /api/me` lists the person's parties; `POST /api/parties` starts one.
+3. `GET /api/me` lists the person's parties; `POST /api/parties` starts one
+   (`link`, `position`).
 4. `GET /api/parties/{id}/events?member=<random id>&device=<name>&plays=1` streams
    `state` events. `position` (s) is where the media is at `at` (ms, server time,
    `GET /api/time`), and time goes on while `running`.
