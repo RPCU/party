@@ -4,9 +4,9 @@ Watch or listen together, each in the app they like.
 
 - Paste a **YouTube** or **YouTube Music** link: it plays in everyone's browser,
   a few hundredths of a second apart.
-- Search a **Jellyfin** film: it opens by itself in the Jellyfin app each person
-  already uses (browser, TV, phone, Moonfin, jellyfin-mpv-shim), and Jellyfin
-  keeps them together.
+- Search a **Jellyfin** film or paste its link: it opens by itself in the Jellyfin
+  app each person already uses (browser, TV, phone, Moonfin, jellyfin-mpv-shim),
+  and Jellyfin keeps them together. A show or a season queues all its episodes.
 - An invite link is all friends need. Whoever comes late catches up without
   stopping the others; whoever loads slowly is waited for, but not for ever.
 - A queue with votes, and a party everyone controls or the host alone.
@@ -79,14 +79,14 @@ A desktop program follows a party like a page does.
 2. `POST /api/link/claim` `{"secret":"…"}` answers 202 until then, and then once a
    `token`. Send it as `Authorization: Bearer …` from now on.
 3. `GET /api/me` lists the person's parties; `POST /api/parties` starts one
-   (`link`, `position`).
+   (`link`, `position`) and `DELETE /api/parties/{id}` ends it, for its host.
 4. `GET /api/parties/{id}/events?member=<random id>&device=<name>&plays=1` streams
    `state` events. `position` (s) is where the media is at `at` (ms, server time,
    `GET /api/time`), and time goes on while `running`.
 5. When `rev` changes, load, then `POST /api/parties/{id}/do`
    `{"do":"ready","member":"…","rev":1,"ready":true,"length":212}`. Say
    `"ready":false` when it stalls. Other commands: `play`, `pause`, `seek`
-   (`position`), `next`, `add` (`link`), `ended`, `leave`.
+   (`position`), `next`, `stop`, `add` (`link`), `clear`, `ended`, `leave`.
 
 ## Development
 

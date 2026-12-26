@@ -27,7 +27,7 @@ func TestSurvivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Join("m", "u1", "K", "", true)
-	if err := r.Add("u1", "K", room.Media{Kind: "youtube", ID: "x", Title: "T"}); err != nil {
+	if _, err := r.Add("u1", "K", room.Media{Kind: "youtube", ID: "x", Title: "T"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Save(); err != nil {

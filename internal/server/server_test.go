@@ -173,3 +173,30 @@ func TestRefuses(t *testing.T) {
 		t.Error(code)
 	}
 }
+
+func TestEnd(t *testing.T) {
+	s := demo(t)
+	_, r := s.call("ann", "POST", "/api/parties", map[string]string{"link": "https://youtu.be/dQw4w9WgXcQ"})
+	id, _ := r["id"].(string)
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", s.url+"/api/parties/"+id+"/events?member=member-ben", nil)
+	req.AddCookie(&http.Cookie{Name: "demo", Value: "ben"})
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if code, _ := s.call("ben", "DELETE", "/api/parties/"+id, nil); code != http.StatusForbidden {
+		t.Fatalf("a guest ended it: %d", code)
+	}
+	code, r := s.call("ann", "DELETE", "/api/parties/"+id, nil)
+	if list, _ := r["parties"].([]any); code != http.StatusOK || len(list) != 0 {
+		t.Fatalf("%d %v", code, r)
+	}
+	b, _ := io.ReadAll(res.Body) // it closes by itself
+	if !strings.Contains(string(b), "event: over") {
+		t.Fatalf("ben was not told: %s", b)
+	}
+	if code, _ := s.call("ben", "GET", "/api/parties/"+id+"/events?member=member-ben", nil); code != http.StatusNotFound {
+		t.Fatalf("still there: %d", code)
+	}
+}

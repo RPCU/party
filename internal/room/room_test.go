@@ -22,6 +22,10 @@ func ok(t *testing.T, err error) {
 	}
 }
 
+func added(t *testing.T) func(int, error) {
+	return func(_ int, err error) { t.Helper(); ok(t, err) }
+}
+
 func at(r *Room) float64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -148,9 +152,9 @@ func TestQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := party(t)
 		r.Join("a", "host", "A", "", true)
-		ok(t, r.Add("host", "A", video("1")))
-		ok(t, r.Add("host", "A", video("2")))
-		ok(t, r.Add("bob", "B", video("3")))
+		added(t)(r.Add("host", "A", video("1")))
+		added(t)(r.Add("host", "A", video("2")))
+		added(t)(r.Add("bob", "B", video("3")))
 		if r.State().Playing {
 			t.Fatal("starts before the friends are there")
 		}
@@ -191,15 +195,15 @@ func TestHostOnly(t *testing.T) {
 			t.Errorf("a guest can %s", name)
 		}
 	}
-	ok(t, r.Add("bob", "B", video("y"))) // still allowed to suggest
+	added(t)(r.Add("bob", "B", video("y"))) // still allowed to suggest
 }
 
 func TestRestoreAndEmpty(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := party(t)
 		r.Join("a", "host", "A", "", true)
-		ok(t, r.Add("host", "A", video("1")))
-		ok(t, r.Add("host", "A", video("2")))
+		added(t)(r.Add("host", "A", video("1")))
+		added(t)(r.Add("host", "A", video("2")))
 		ok(t, r.Play("host"))
 		ok(t, r.Report("a", r.State().Rev, true))
 		time.Sleep(30*time.Second + lead)
@@ -247,8 +251,61 @@ func TestStartsWhenSomeoneElseIsThere(t *testing.T) {
 	r := party(t)
 	r.Join("a", "host", "A", "", true)
 	r.Join("b", "bob", "B", "", true)
-	ok(t, r.Add("host", "A", video("1")))
+	added(t)(r.Add("host", "A", video("1")))
 	if s := r.State(); !s.Playing || s.Running {
 		t.Fatalf("%+v", s)
 	}
+}
+
+func TestStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := party(t)
+		r.Join("a", "host", "A", "", true)
+		ok(t, r.Start("host", video("x")))
+		added(t)(r.Add("host", "A", video("y")))
+		ok(t, r.Share("host", false))
+		if err := r.Stop("bob"); !errors.Is(err, ErrNotAllowed) {
+			t.Fatalf("a guest stopped it: %v", err)
+		}
+		ok(t, r.Stop("host"))
+		s := r.State()
+		if s.Media != nil || s.Playing || s.Running || len(s.Queue) != 1 {
+			t.Fatalf("not stopped: %+v", s)
+		}
+		ok(t, r.Next("host", s.Rev, true)) // a late "ended" starts nothing
+		if r.State().Media != nil {
+			t.Fatal("started again")
+		}
+		ok(t, r.Next("host", s.Rev, false))
+		if s = r.State(); s.Media == nil || s.Media.ID != "y" || !s.Playing || len(s.Queue) != 0 {
+			t.Fatalf("the queue did not go on: %+v", s)
+		}
+	})
+}
+
+func TestAddSeason(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := party(t)
+		r.Join("a", "host", "A", "", true)
+		many := []Media{}
+		for i := range maxQueue + 20 {
+			many = append(many, video(string(rune('A'+i))))
+		}
+		if n, err := r.Add("host", "A", many[:3]...); n != 3 || err != nil {
+			t.Fatal(n, err)
+		}
+		if s := r.State(); s.Media.ID != "A" || len(s.Queue) != 2 || s.Queue[0].ID != "B" || s.Queue[1].ID != "C" {
+			t.Fatalf("not in order: %+v", s)
+		}
+		if n, err := r.Add("host", "A", many...); n != maxQueue-2 || err != nil {
+			t.Fatal(n, err)
+		}
+		if _, err := r.Add("host", "A", video("x")); !errors.Is(err, ErrFull) {
+			t.Fatal(err)
+		}
+		ok(t, r.Clear("host"))
+		if s := r.State(); s.Media == nil || len(s.Queue) != 0 {
+			t.Fatalf("%+v", s)
+		}
+	})
 }

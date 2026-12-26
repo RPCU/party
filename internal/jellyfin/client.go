@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,10 +132,19 @@ func (c *Client) Search(ctx context.Context, account, text string) ([]Found, err
 	return f, err
 }
 
-// Episodes lists a series.
+// Episodes lists a series or a season, in the order to watch: specials last.
 func (c *Client) Episodes(ctx context.Context, account, series string) ([]Found, error) {
 	var f []Found
 	err := c.call(ctx, http.MethodGet, "Items?"+url.Values{"user": {account}, "series": {series}}.Encode(), nil, &f)
+	slices.SortStableFunc(f, func(a, b Found) int {
+		if x, y := strings.HasPrefix(a.Title, "S00"), strings.HasPrefix(b.Title, "S00"); x != y {
+			if x {
+				return 1
+			}
+			return -1
+		}
+		return 0
+	})
 	return f, err
 }
 
