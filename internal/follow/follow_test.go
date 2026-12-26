@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ type player struct {
 	pos    float64
 	since  time.Time
 	loads  int
+	start  float64
 }
 
 func (p *player) at() float64 {
@@ -68,7 +70,7 @@ func (p *player) serve(l net.Listener) {
 		switch q.Command[0] {
 		case "loadfile":
 			p.loads++
-			p.pos, p.since, moved = 0, time.Now(), true
+			p.pos, p.since, moved = p.start, time.Now(), true
 		case "seek":
 			p.pos, p.since, moved = q.Command[1].(float64), time.Now(), true
 		case "set_property":
@@ -78,6 +80,10 @@ func (p *player) serve(l net.Listener) {
 				p.paused = v
 			case float64:
 				p.speed = v
+			case string:
+				if q.Command[1] == "start" {
+					p.start, _ = strconv.ParseFloat(v, 64)
+				}
 			}
 		case "get_property":
 			data = map[any]any{"time-pos": now, "duration": 600.0}[q.Command[1]]
@@ -113,7 +119,7 @@ func TestFollow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := c.Start(t.Context(), "https://youtu.be/dQw4w9WgXcQ")
+	id, err := c.Start(t.Context(), "https://youtu.be/dQw4w9WgXcQ", 42)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +146,7 @@ func TestFollow(t *testing.T) {
 		t.Fatalf("never: %s: %+v", what, r.State())
 	}
 	until("ready", func(s room.State) bool {
-		return len(s.Members) == 1 && s.Members[0].State == "ready" && s.Media.Length == 600
+		return len(s.Members) == 1 && s.Members[0].State == "ready" && s.Media.Length == 600 && s.Position == 42
 	})
 	commands <- "play"
 	until("runs", func(s room.State) bool { return s.Running && time.Now().UnixMilli() > s.At+900 })

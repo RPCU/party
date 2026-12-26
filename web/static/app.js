@@ -18,7 +18,7 @@ function h(tag, props = {}, ...children) {
 const paths = {
   play: 'M7 4.5v15l12-7.5z', pause: 'M8 5v14M16 5v14', next: 'M5 5l10 7-10 7zM19 5v14', up: 'M12 19V6M6 12l6-6 6 6',
   x: 'M6 6l12 12M18 6L6 18', sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M6 6L4.5 4.5M19.5 19.5L18 18M18 6l1.5-1.5M4.5 19.5L6 18M12 8a4 4 0 100 8 4 4 0 000-8z',
-  moon: 'M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z', sound: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9a4.5 4.5 0 010 6', link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1-1',
+  moon: 'M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', small: 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5', sound: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9a4.5 4.5 0 010 6', link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1-1',
 }
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
@@ -233,6 +233,7 @@ class Party {
       name: h('b'), by: h('small'), status: h('span', { className: 'pill' }),
       next: h('button', { className: 'icon-btn', type: 'button', title: 'Next', 'aria-label': 'Next', onclick: () => this.act('next', { rev: this.s.rev }) }, icon('next')),
       vol: h('input', { type: 'range', className: 'vol', min: 0, max: 100, 'aria-label': 'Your volume', value: localStorage.getItem('volume') ?? 80, oninput: e => this.player?.setVolume(Number(e.target.value)) }),
+      full: h('button', { className: 'icon-btn', type: 'button', onclick: () => this.full(!this.big) }, icon('full')),
       at: h('span', { className: 'num' }, '0:00'), length: h('span', { className: 'num' }),
       seek: h('input', {
         type: 'range', min: 0, max: 1, step: 1, value: 0, 'aria-label': 'Position',
@@ -244,17 +245,50 @@ class Party {
       here: h('input', { type: 'checkbox', checked: this.here, onchange: e => this.playHere(e.target.checked) }),
     }
     u.bar = h('div', { className: 'bar' },
-      h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.next, u.vol),
+      h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.next, u.vol, u.full),
       h('div', { className: 'seek' }, u.at, u.seek, u.length))
     u.shareRow = h('label', { className: 'check' }, u.shared, 'Everyone can control')
     u.hereRow = h('label', { className: 'check' }, u.here, 'Play on this device')
     main.replaceChildren(h('div', { className: 'party' },
       h('div', { className: 'party-head' }, u.title, h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link')),
-      h('div', {}, u.notes, h('div', { className: 'stage' }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.send('add', what)))),
+      h('div', {}, u.notes, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.send('add', what)))),
       h('div', { className: 'side' },
         h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.hereRow)),
         h('section', {}, h('h2', {}, 'Up next'), u.queue))))
+    this.full(false)
+    document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && this.real) this.full(false) })
+    addEventListener('keydown', e => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input:not([type="range"]):not([type="checkbox"])')) return
+      if (e.key === 'f' && this.shown === 'video') this.full(!this.big)
+      else if (e.key === 'Escape' && this.big) this.full(false)
+      else this.wake()
+    })
     if (this.here) this.open()
+  }
+
+  // full fills the screen with the video and the few controls YouTube's
+  // own lack. A phone that has no
+  // full screen for a page gets the whole page instead.
+  full(on) {
+    const { frame, full } = this.ui
+    this.big = on
+    frame.classList.toggle('full', on)
+    full.replaceChildren(icon(on ? 'small' : 'full'))
+    full.title = on ? 'Leave full screen (F)' : 'Full screen (F)'
+    full.setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen')
+    if (on && frame.requestFullscreen) frame.requestFullscreen().then(() => { this.real = true }, () => {})
+    else if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    if (!on) this.real = false
+    this.wake()
+  }
+
+  // The controls leave a while after the last move. Only then is YouTube's
+  // frame closed to the mouse, or it would keep the next move for itself.
+  wake() {
+    const { frame } = this.ui
+    clearTimeout(this.sleep)
+    frame.classList.remove('asleep')
+    if (this.big) this.sleep = setTimeout(() => { if (!this.seekHeld && this.s?.playing) frame.classList.add('asleep'); else this.wake() }, 3000)
   }
 
   open() {
@@ -268,10 +302,19 @@ class Party {
         ? this.note('silent', 'warn', 'Your browser keeps the sound off until you click.', h('button', { className: 'btn primary', type: 'button', onclick: () => this.player?.sound() }, 'Turn the sound on'))
         : this.note('silent')),
       broken: () => this.note('broken', 'bad', "YouTube doesn't let this video play here.", h('button', { className: 'btn', type: 'button', onclick: () => this.act('next', { rev: this.s.rev }) }, 'Skip it')),
-      user: playing => this.act(playing ? 'play' : 'pause'),
+      user: playing => this.byHand(playing ? 'play' : 'pause'),
+      moved: t => this.byHand('seek', { position: t }),
     })
     window.partyPlayer = this.player
     this.player.open().catch(e => this.note('broken', 'bad', `${e.message}. A content blocker may stop it.`))
+  }
+
+  // byHand is something done on YouTube's own bar. Without the right to, the
+  // player goes back to the others.
+  byHand(what, more) {
+    if (this.s.shared || this.s.host === me.id) return this.act(what, more)
+    toast('Only the host controls this party.', true)
+    this.player.prime(false)
   }
 
   async invite() {
@@ -317,7 +360,8 @@ class Party {
     const u = this.ui
     u.video.hidden = kind !== 'video'
     u.stage.hidden = kind === 'video'
-    if (kind !== 'video') this.player?.park()
+    u.full.hidden = kind !== 'video'
+    if (kind !== 'video') { this.player?.park(); if (this.big) this.full(false) }
     if (kind === 'none') {
       u.stage.replaceChildren(h('div', { className: 'idle' }, h('h2', {}, 'Nothing playing yet'), h('p', {}, me.jellyfin ? 'Paste a YouTube link or search a film below.' : 'Paste a YouTube link below.')))
     } else if (kind === 'remote') {

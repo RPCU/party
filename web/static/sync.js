@@ -67,7 +67,7 @@ export class Player {
 
   constructor(box, clock, on) {
     this.clock = clock
-    this.on = on // ready(rev, ready, length), ended(rev), blocked(bool), silent(bool), broken(), user(playing)
+    this.on = on // ready(rev, ready, length), ended(rev), blocked(bool), silent(bool), broken(), user(playing), moved(seconds)
     this.box = box
     this.volume = Number(localStorage.getItem('volume') ?? 80)
   }
@@ -80,7 +80,8 @@ export class Player {
     await new Promise(ok => {
       const yt = new YT.Player(el, {
         width: '100%', height: '100%',
-        playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, iv_load_policy: 3, origin: location.origin },
+        // YouTube's own bar: only its menu can change the quality and subtitles.
+        playerVars: { controls: 1, fs: 0, disablekb: 1, playsinline: 1, rel: 0, iv_load_policy: 3, origin: location.origin },
         // Before onReady the player has no methods: this.yt stays unset till then.
         events: { onReady: () => ok(this.yt = yt), onStateChange: e => this.yt && this.state(e.data), onError: e => this.yt && this.fail(e.data) },
       })
@@ -247,6 +248,15 @@ export class Player {
     }
     if (this.phase === 'live' && this.s.running && [UNSTARTED, PAUSED, 5].includes(this.yts)) this.insist()
     const t = this.yt.getCurrentTime()
+    // Nothing but a hand on YouTube's bar makes the time jump.
+    const now = performance.now(), before = this.seen
+    this.seen = { t, now }
+    if (before && this.byHand() && now - this.commanded > 1500 && Math.abs(t - before.t) > 1.5 + (now - before.now) / 1000) {
+      this.mark()
+      this.errors = []
+      this.on.moved(t)
+      return
+    }
     if (this.phase !== 'live' || this.yts !== PLAYING || t === this.last) { this.last = t; return }
     this.last = t
     if (this.live() || !this.s.running || performance.now() < (this.quiet ?? 0)) return
