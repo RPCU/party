@@ -67,6 +67,8 @@ func desktop(command string, args []string) error {
 	source := flags.String("source", "https://www.youtube.com/watch?v=%s", "where mpv finds a video (follow)")
 	show := flags.Bool("print", false, "print the token instead of saving it (link)")
 	jsonOn := flags.Bool("json", false, "talk JSON on the output, read commands on the input (follow)")
+	late := flags.Bool("late", false, "with --json, say how far mpv is from the party (follow)")
+	volume := flags.Int("volume", -1, "mpv's volume at the start, 0 to 100 (follow)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -121,7 +123,7 @@ func desktop(command string, args []string) error {
 	}
 	o := follow.Options{Party: id, Device: *device, Socket: *socket, Source: *source}
 	if *jsonOn {
-		o.Say, o.Commands = os.Stdout, lines(os.Stdin)
+		o.Say, o.Commands, o.Late, o.Hide = os.Stdout, lines(os.Stdin), *late, true
 	}
 	if o.Socket == "" {
 		dir, err := os.MkdirTemp("", "party-") // 0700: nobody else drives this mpv
@@ -130,8 +132,14 @@ func desktop(command string, args []string) error {
 		}
 		defer os.RemoveAll(dir)
 		o.Socket = filepath.Join(dir, "mpv")
-		player := exec.CommandContext(ctx, "mpv", "--idle=yes", "--force-window=yes", "--pause", "--keep-open=no", "--resume-playback=no",
-			"--input-ipc-server="+o.Socket, "--title=RPCU Party${?media-title: - ${media-title}}")
+		with := []string{
+			"--idle=yes", "--pause", "--keep-open=no", "--resume-playback=no", "--input-ipc-server=" + o.Socket,
+			"--title=RPCU Party${?media-title: - ${media-title}}", "--force-window=" + map[bool]string{true: "no", false: "yes"}[o.Hide],
+		}
+		if *volume >= 0 {
+			with = append(with, fmt.Sprintf("--volume=%d", min(*volume, 100)))
+		}
+		player := exec.CommandContext(ctx, "mpv", with...)
 		player.Cancel = func() error { return player.Process.Signal(syscall.SIGTERM) }
 		if err := player.Start(); err != nil {
 			return fmt.Errorf("mpv: %w", err)

@@ -64,7 +64,8 @@ party start https://youtu.be/…            # prints an invite link
 
 Pausing or moving in mpv does it for everyone. `--socket` uses an mpv that is
 already open, and `--json` is for desktops that show the party themselves: one
-JSON object per line comes out, commands go in. It needs mpv and yt-dlp, and
+JSON object per line comes out, commands go in, and it leaves when they end.
+Music then plays without a window. It needs mpv and yt-dlp, and
 plays YouTube only: films open in your Jellyfin app.
 
 ## Programs

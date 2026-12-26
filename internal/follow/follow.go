@@ -20,9 +20,14 @@ type Options struct {
 	Socket string
 	// Source is the address of a video, %s being its id.
 	Source string
-	// Say gets one line of JSON for each change.
-	Say io.Writer
+	// Say gets one line of JSON for each change, and with Late how far mpv is
+	// from the party, five times a second.
+	Say  io.Writer
+	Late bool
+	// Hide shows a window for videos only.
+	Hide bool
 	// Commands are lines: play, pause, next, seek SECONDS, add LINK, leave.
+	// Their end is a leave.
 	Commands <-chan string
 }
 
@@ -89,9 +94,7 @@ func Run(ctx context.Context, c *Client, o Options) error {
 			}
 			f.event(e)
 		case line, ok := <-o.Commands:
-			if !ok {
-				f.Commands, o.Commands = nil, nil
-			} else if line == "leave" {
+			if !ok || line == "leave" {
 				return nil
 			} else if err := f.command(line); err != nil {
 				f.say(map[string]any{"error": err.Error()})
@@ -166,7 +169,11 @@ func (f *follower) update(s room.State) {
 			f.loaded = s.Media.ID
 			_ = f.p.set("force-media-title", s.Media.Title)
 			_ = f.p.set("start", fmt.Sprintf("%.3f", f.goal()))
-			_ = f.p.set("vid", map[bool]string{true: "no", false: "auto"}[s.Media.Kind == "music"])
+			music := s.Media.Kind == "music"
+			_ = f.p.set("vid", map[bool]string{true: "no", false: "auto"}[music])
+			if f.Hide {
+				_ = f.p.set("force-window", !music)
+			}
 			if _, err := f.p.call("loadfile", fmt.Sprintf(f.Source, s.Media.ID), "replace"); err != nil {
 				f.say(map[string]any{"error": err.Error()})
 			}
@@ -310,7 +317,7 @@ func (f *follower) steer() {
 		// 5% at most: the pitch is kept, nobody hears it.
 		f.drive(1 + math.Max(-0.05, math.Min(0.05, late*0.5)))
 	}
-	if d := math.Round(late * 1000); f.Say != nil {
-		f.say(map[string]any{"late": d})
+	if f.Late {
+		f.say(map[string]any{"late": math.Round(late * 1000)})
 	}
 }
