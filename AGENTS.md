@@ -6,6 +6,8 @@
   `internal/server` the page, API and live events, `internal/jellyfin` what puts
   people's apps in a SyncPlay group and follows it, `internal/media` the links,
   `internal/store` the JSON file and linked programs, `internal/auth` the sign-in.
+- `internal/follow` + `cmd/desktop.go`: a party in mpv, for terminals and nixbook's
+  side panel. Its `--json` lines are what the panel reads: change both together.
 - `web/static/sync.js` is the clock and the YouTube player, `app.js` the page.
 - `jellyfin-bridge/` is the Jellyfin plugin (C#, .NET 9).
 

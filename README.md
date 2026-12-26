@@ -10,7 +10,7 @@ Watch or listen together, each in the app they like.
 - An invite link is all friends need. Whoever comes late catches up without
   stopping the others; whoever loads slowly is waited for, but not for ever.
 - A queue with votes, and a party everyone controls or the host alone.
-- Programs can join too: see [Programs](#programs).
+- mpv can follow a party too, and so can any [program](#programs).
 
 One static Go binary, standard library only, and one JSON file for the data.
 Run a single replica.
@@ -51,6 +51,21 @@ A proxy in front must not cut long answers: the page keeps one open.
   value. The key opens the bridge and nothing else in Jellyfin.
 - Accounts are matched through the sign-in links that the Jellyfin Security
   plugin keeps, never by name. Sign in to Jellyfin once with the same account.
+
+## On the desktop, with mpv
+
+The same program follows a party from a terminal, in mpv:
+
+```sh
+party link                                # once: accept in the browser
+party follow https://party.rpcu.io/p/…    # an invite link
+party start https://youtu.be/…            # prints an invite link
+```
+
+Pausing or moving in mpv does it for everyone. `--socket` uses an mpv that is
+already open, and `--json` is for desktops that show the party themselves: one
+JSON object per line comes out, commands go in. It needs mpv and yt-dlp, and
+plays YouTube only: films open in your Jellyfin app.
 
 ## Programs
 

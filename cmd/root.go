@@ -44,8 +44,14 @@ func Execute(args []string) int {
 	case "version":
 		fmt.Printf("party %s (%s)\n", Version, Commit)
 		return 0
+	case "link", "follow", "start", "mine":
+		if err := desktop(command, args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "party:", err)
+			return 1
+		}
+		return 0
 	default:
-		fmt.Fprintln(os.Stderr, "Usage: party [serve|version]\n\nSettings are PARTY_* environment variables, see the README.")
+		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
 }
