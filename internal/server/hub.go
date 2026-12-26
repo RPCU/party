@@ -124,6 +124,25 @@ func (h *hub) each(party string, f func(*stream)) {
 	}
 }
 
+// end tells everyone that a party is over, then closes their connections.
+func (h *hub) end(party string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for key, s := range h.streams {
+		if s.party == party {
+			delete(h.streams, key)
+			s.send("over", struct{}{})
+			time.AfterFunc(time.Second, func() {
+				select {
+				case <-s.gone:
+				default:
+					close(s.gone)
+				}
+			})
+		}
+	}
+}
+
 // serve writes events until the connection ends.
 func (h *hub) serve(w http.ResponseWriter, r *http.Request, s *stream) {
 	rc := http.NewResponseController(w)

@@ -30,18 +30,19 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		Media  *room.Media `json:"media"`
 		People []string    `json:"people"`
 		Here   bool        `json:"here"`
+		Mine   bool        `json:"mine"`
 	}
 	p, parties := person(r), []party{}
 	for id, x := range s.store.Parties() {
 		st := x.State()
-		v := party{ID: id, Name: st.Name, Media: st.Media, People: []string{}}
+		v := party{ID: id, Name: st.Name, Media: st.Media, People: []string{}, Mine: st.Host == p.Subject}
 		for _, m := range st.Members {
 			v.Here = v.Here || m.User == p.Subject
 			if !slices.Contains(v.People, m.Name) {
 				v.People = append(v.People, m.Name)
 			}
 		}
-		if v.Here || st.Host == p.Subject {
+		if v.Here || v.Mine {
 			parties = append(parties, v)
 		}
 	}
@@ -59,17 +60,22 @@ type wanted struct {
 	Item string `json:"item"`
 }
 
-// find turns what someone asked for into a media, or answers why not.
-func (s *Server) find(w http.ResponseWriter, r *http.Request, in wanted) (room.Media, bool) {
+// find turns what someone asked for into something to play, or answers why not.
+func (s *Server) find(w http.ResponseWriter, r *http.Request, in wanted) ([]room.Media, bool) {
+	if id, ok := media.Film(in.Link); ok && s.films != nil {
+		in.Item = id
+	}
 	if in.Item != "" {
-		m, err := s.film(r.Context(), person(r), in.Item)
+		list, err := s.film(r.Context(), person(r), in.Item)
 		if err != nil {
-			fail(w, http.StatusBadRequest, "Jellyfin doesn't have this film for you.")
+			fail(w, http.StatusBadRequest, "Jellyfin doesn't have this one for you.")
 		}
-		return m, err == nil
+		return list, err == nil
 	}
 	m, err := s.youtube.Lookup(r.Context(), in.Link)
 	switch {
+	case errors.Is(err, media.ErrLink) && s.films != nil:
+		fail(w, http.StatusBadRequest, "That isn't a YouTube link, or the link of a film or show's page in Jellyfin.")
 	case errors.Is(err, media.ErrLink):
 		fail(w, http.StatusBadRequest, "That isn't a YouTube or YouTube Music link.")
 	case errors.Is(err, media.ErrGone):
@@ -77,19 +83,31 @@ func (s *Server) find(w http.ResponseWriter, r *http.Request, in wanted) (room.M
 	case err != nil:
 		fail(w, http.StatusBadGateway, "YouTube didn't answer. Try again.")
 	}
-	return m, err == nil
+	return []room.Media{m}, err == nil
 }
 
-func (s *Server) film(ctx context.Context, p store.Person, id string) (room.Media, error) {
+// film is a film or an episode, or every episode of a show or a season.
+func (s *Server) film(ctx context.Context, p store.Person, id string) ([]room.Media, error) {
 	if s.films == nil || !itemID.MatchString(id) {
-		return room.Media{}, jellyfin.ErrNone
+		return nil, jellyfin.ErrNone
 	}
 	a, err := s.films.Client.Account(ctx, s.cfg.Issuer, p.Subject)
 	if err != nil {
-		return room.Media{}, err
+		return nil, err
 	}
 	f, err := s.films.Client.Item(ctx, a.ID, id)
-	return f.Media(s.cfg.JellyfinPublic), err
+	list := []jellyfin.Found{f}
+	if errors.Is(err, jellyfin.ErrNone) {
+		list, err = s.films.Client.Episodes(ctx, a.ID, id)
+	}
+	if err == nil && len(list) == 0 {
+		err = jellyfin.ErrNone
+	}
+	out := []room.Media{}
+	for _, f := range list {
+		out = append(out, f.Media(s.cfg.JellyfinPublic))
+	}
+	return out, err
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
@@ -112,13 +130,12 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "You already have many parties. Use one of them.")
 		return
 	}
-	var first *room.Media
+	var first []room.Media
 	if in.Link != "" || in.Item != "" {
-		m, ok := s.find(w, r, in.wanted)
-		if !ok {
+		var ok bool
+		if first, ok = s.find(w, r, in.wanted); !ok {
 			return
 		}
-		first = &m
 	}
 	x, id, err := s.store.NewParty(short(in.Name, p.Name+"'s party", 60), p.Subject)
 	if err != nil {
@@ -126,7 +143,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if first != nil {
-		_ = x.Add(p.Subject, p.Name, *first)
+		_, _ = x.Add(p.Subject, p.Name, first...)
 		if in.Position > 0 {
 			_ = x.Seek(p.Subject, in.Position)
 		}
@@ -141,6 +158,23 @@ func (s *Server) party(w http.ResponseWriter, r *http.Request) *room.Room {
 		fail(w, http.StatusNotFound, "This party is over.")
 	}
 	return x
+}
+
+// end closes the party for everyone. Only its host can.
+func (s *Server) end(w http.ResponseWriter, r *http.Request) {
+	x := s.party(w, r)
+	if x == nil {
+		return
+	}
+	if x.State().Host != person(r).Subject {
+		fail(w, http.StatusForbidden, "Only the host can end this party.")
+		return
+	}
+	id := r.PathValue("id")
+	s.store.End(id)
+	s.hub.end(id)
+	s.save()
+	s.me(w, r)
 }
 
 // events joins the party and streams it. The member leaves with the connection.
@@ -200,6 +234,7 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var err error
+	out := map[string]any{}
 	st := x.State()
 	film := s.films != nil && st.Media != nil && st.Media.Kind == "jellyfin"
 	switch in.Do {
@@ -236,12 +271,17 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		}
 	case "next":
 		err = x.Next(p.Subject, in.Rev, false)
+	case "stop":
+		err = x.Stop(p.Subject)
 	case "add":
-		if m, ok := s.find(w, r, in.wanted); ok {
-			err = x.Add(p.Subject, p.Name, m)
-			break
+		list, ok := s.find(w, r, in.wanted)
+		if !ok {
+			return
 		}
-		return
+		out["found"] = len(list)
+		out["added"], err = x.Add(p.Subject, p.Name, list...)
+	case "clear":
+		err = x.Clear(p.Subject)
 	case "vote":
 		err = x.Vote(p.Subject, in.Key)
 	case "remove":
@@ -258,7 +298,7 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case err == nil:
-		reply(w, http.StatusOK, map[string]string{})
+		reply(w, http.StatusOK, out)
 	case errors.Is(err, room.ErrNotAllowed):
 		fail(w, http.StatusForbidden, "Only the host controls this party.")
 	case errors.Is(err, room.ErrFull):

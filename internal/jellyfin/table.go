@@ -103,14 +103,19 @@ func (s *Supervisor) table(id string, r *room.Room) *table {
 
 // Tick looks once.
 func (s *Supervisor) Tick(ctx context.Context, parties map[string]*room.Room) {
+	var wg sync.WaitGroup
 	s.mu.Lock()
-	for id := range s.tables {
-		if parties[id] == nil {
+	for id, t := range s.tables {
+		if parties[id] == nil { // the party is over: its film too
 			delete(s.tables, id)
+			wg.Go(func() {
+				ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				defer cancel()
+				s.stop(ctx, t)
+			})
 		}
 	}
 	s.mu.Unlock()
-	var wg sync.WaitGroup
 	for id, r := range parties {
 		st := r.State()
 		film := st.Media != nil && st.Media.Kind == "jellyfin"

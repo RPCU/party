@@ -90,7 +90,7 @@ func setup(t *testing.T) (*bridge, *Supervisor, *room.Room, func(string)) {
 	r := room.New("p", "P", "a", time.Now, func(room.State) {})
 	r.Join("m-a", "a", "A", "", true)
 	r.Join("m-b", "b", "B", "", true)
-	if err := r.Add("a", "A", room.Media{Kind: "jellyfin", ID: "f", Length: 6000}); err != nil {
+	if _, err := r.Add("a", "A", room.Media{Kind: "jellyfin", ID: "f", Length: 6000}); err != nil {
 		t.Fatal(err)
 	}
 	return b, s, r, func(want string) {
@@ -178,7 +178,7 @@ func TestComingAndGoing(t *testing.T) {
 
 func TestTheEnd(t *testing.T) {
 	b, s, r, look := setup(t)
-	if err := r.Add("a", "A", room.Media{Kind: "jellyfin", ID: "second", Length: 60}); err != nil {
+	if _, err := r.Add("a", "A", room.Media{Kind: "jellyfin", ID: "second", Length: 60}); err != nil {
 		t.Fatal(err)
 	}
 	s.Choose(context.Background(), "p", r, "a", "A", Any)
@@ -217,4 +217,15 @@ func TestDeniedAndUnknown(t *testing.T) {
 		time.Sleep(1010 * time.Millisecond)
 	}
 	look("joined denied account")
+}
+
+func TestEndedPartyLeavesJellyfin(t *testing.T) {
+	b, s, _, look := setup(t)
+	look("none none")
+	s.Choose(t.Context(), "p", s.tables["p"].room, "a", "A", "tv-a")
+	look("joined none")
+	s.Tick(t.Context(), map[string]*room.Room{})
+	if !b.did("leave a") || len(s.Seats("p")) != 0 {
+		t.Fatalf("the app stayed: %v", b.log)
+	}
 }

@@ -120,6 +120,17 @@ func (s *Store) Party(id string) *room.Room {
 	return s.rooms[id]
 }
 
+// End removes a party.
+func (s *Store) End(id string) {
+	s.mu.Lock()
+	r := s.rooms[id]
+	delete(s.rooms, id)
+	s.mu.Unlock()
+	if r != nil {
+		r.Close()
+	}
+}
+
 // Parties returns them all.
 func (s *Store) Parties() map[string]*room.Room {
 	s.mu.Lock()

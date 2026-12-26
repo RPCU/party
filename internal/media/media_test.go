@@ -22,6 +22,25 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestFilm(t *testing.T) {
+	const id = "b7320d608f62231f33985e9aff935b31"
+	for link, want := range map[string]bool{
+		"https://jf.test/web/#/details?id=" + id + "&serverId=1":                true,
+		"https://jf.test/web/index.html#!/details?id=" + id:                     true,
+		"http://jf.test:8096/web/#/details?serverId=1&id=" + id + " ":           true,
+		"https://jf.test/web/details?id=" + id:                                  true,
+		"https://jf.test/web/#/details?id=b7320d60-8f62-231f-3398-5e9aff935b31": true,
+		"https://jf.test/web/#/video":                                           false,
+		"https://jf.test/web/#/details?id=../../x":                              false,
+		"https://www.youtube.com/watch?v=dQw4w9WgXcQ":                           false,
+		"javascript:1#/details?id=" + id:                                        false, "a film": false, "": false,
+	} {
+		if got, ok := Film(link); ok != want || (ok && got != id) {
+			t.Errorf("%q: %q %v", link, got, ok)
+		}
+	}
+}
+
 func TestLookup(t *testing.T) {
 	status := http.StatusOK
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

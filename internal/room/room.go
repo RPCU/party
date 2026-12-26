@@ -473,25 +473,37 @@ func (r *Room) Start(user string, m Media) error {
 }
 
 // Add puts a media in the queue. When nothing plays it is loaded at once, and
-// starts too unless its owner is still alone: friends are on their way.
-func (r *Room) Add(user, name string, m Media) error {
+// starts too unless its owner is still alone: friends are on their way. Of
+// several, like the episodes of a season, as many as fit are kept, in order.
+// It returns how many.
+func (r *Room) Add(user, name string, list ...Media) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(list) == 0 {
+		return 0, nil
+	}
+	var first *Media
 	if r.s.Media == nil {
-		r.s.Playing = false
-		for _, x := range r.members {
-			r.s.Playing = r.s.Playing || x.User != user
-		}
-		r.cue(&m)
-		return nil
+		first, list = &list[0], list[1:]
 	}
-	if len(r.s.Queue) >= maxQueue {
-		return ErrFull
+	list = list[:min(len(list), maxQueue-len(r.s.Queue))]
+	if first == nil && len(list) == 0 {
+		return 0, ErrFull
 	}
-	r.s.Queue = append(r.s.Queue, Entry{Media: m, Key: r.key(), AddedBy: name, Votes: []string{user}})
+	for _, m := range list {
+		r.s.Queue = append(r.s.Queue, Entry{Media: m, Key: r.key(), AddedBy: name, Votes: []string{user}})
+	}
 	r.sort()
-	r.settle()
-	return nil
+	if first == nil {
+		r.settle()
+		return len(list), nil
+	}
+	r.s.Playing = false
+	for _, x := range r.members {
+		r.s.Playing = r.s.Playing || x.User != user
+	}
+	r.cue(first)
+	return len(list) + 1, nil
 }
 
 // sort puts the most wanted first; equal ones keep their order.
@@ -530,6 +542,18 @@ func (r *Room) Remove(user, key string) error {
 	return nil
 }
 
+// Clear empties the queue.
+func (r *Room) Clear(user string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.may(user); err != nil {
+		return err
+	}
+	r.s.Queue = []Entry{}
+	r.settle()
+	return nil
+}
+
 // Next plays the head of the queue. rev is the revision it was asked for: every
 // player says when a media ends, and only the first one counts.
 func (r *Room) Next(user string, rev int, ended bool) error {
@@ -540,7 +564,7 @@ func (r *Room) Next(user string, rev int, ended bool) error {
 			return err
 		}
 	}
-	if rev != r.s.Rev || r.s.Media == nil {
+	if rev != r.s.Rev || (r.s.Media == nil && (ended || len(r.s.Queue) == 0)) {
 		return nil
 	}
 	if ended && r.s.Media.Length > 0 && r.position(r.now()) < r.s.Media.Length-10 {
@@ -553,6 +577,19 @@ func (r *Room) Next(user string, rev int, ended bool) error {
 	m := r.s.Queue[0].Media
 	r.s.Queue = slices.Delete(r.s.Queue, 0, 1)
 	r.load(&m)
+	return nil
+}
+
+// Stop ends the media for everyone. The queue stays, for later.
+func (r *Room) Stop(user string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.may(user); err != nil {
+		return err
+	}
+	if r.s.Media != nil {
+		r.load(nil)
+	}
 	return nil
 }
 
