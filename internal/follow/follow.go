@@ -69,6 +69,8 @@ func Run(ctx context.Context, c *Client, o Options) error {
 			return err
 		}
 	}
+	// It stays open between two videos; one we were lent closes as it did before.
+	_ = p.set("idle", "yes")
 	go c.clock(ctx)
 	states, failed := make(chan room.State), make(chan error, 1)
 	go func() { failed <- c.listen(ctx, o.Party, o.Device, states) }()
@@ -77,6 +79,8 @@ func Run(ctx context.Context, c *Client, o Options) error {
 		bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_ = c.do(bye, o.Party, "leave", nil)
+		_ = p.set("speed", 1)
+		_ = p.set("idle", "no")
 	}()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
@@ -165,6 +169,9 @@ func (f *follower) update(s room.State) {
 		f.even()
 		f.pause(true)
 		f.quiet = time.Now().Add(time.Second)
+		if f.loaded == "" && f.has(s.Media.ID) { // it already plays here
+			f.loaded = s.Media.ID
+		}
 		if f.loaded != s.Media.ID {
 			f.loaded = s.Media.ID
 			_ = f.p.set("force-media-title", s.Media.Title)
@@ -188,6 +195,13 @@ func (f *follower) update(s room.State) {
 		f.pause(true)
 	}
 	f.plan()
+}
+
+// has tells whether the mpv we were given is already on this video.
+func (f *follower) has(id string) bool {
+	d, err := f.p.call("get_property", "path")
+	var path string
+	return err == nil && json.Unmarshal(d, &path) == nil && path == fmt.Sprintf(f.Source, id)
 }
 
 // plan sets the alarm for the common start.

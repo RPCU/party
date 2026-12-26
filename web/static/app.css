@@ -121,6 +121,21 @@ a.row:hover, button.row:hover { border-color: var(--primary); cursor: pointer; }
 .row img { width: 64px; height: 40px; object-fit: cover; border-radius: 8px; background: var(--card-2); flex: none; }
 .row img.tall { width: 40px; height: 56px; }
 
+/* Full screen */
+.stage.full { position: fixed; inset: 0; z-index: 10; border: 0; border-radius: 0; background: #000; }
+.stage.full .screen { height: 100%; aspect-ratio: auto; }
+/* YouTube's own controls are at the top and the bottom: ours keep to the side. */
+.stage.full .bar { position: absolute; top: 50%; right: max(16px, env(safe-area-inset-right)); translate: 0 -50%; padding: 8px; border: 0; border-radius: 999px;
+  background: rgb(4 9 22 / .7); transition: opacity .25s; }
+.stage.full .now { flex-direction: column; gap: 6px; }
+.stage.full :is(.txt, .play, .vol, .seek) { display: none; }
+.stage.full .pill { position: absolute; right: 100%; margin-right: 10px; background: rgb(4 9 22 / .8); }
+.stage.full .icon-btn { color: rgb(255 255 255 / .85); }
+.stage.full .icon-btn:hover:not(:disabled) { background: rgb(255 255 255 / .16); color: #fff; }
+.stage.asleep { cursor: none; }
+.stage.asleep iframe { pointer-events: none; }
+.stage.asleep .bar { opacity: 0; pointer-events: none; }
+
 /* What to play */
 .find { position: relative; }
 .find form { display: flex; gap: 8px; }

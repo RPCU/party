@@ -95,7 +95,8 @@ func (s *Server) film(ctx context.Context, p store.Person, id string) (room.Medi
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		wanted
-		Name string `json:"name"`
+		Name     string  `json:"name"`
+		Position float64 `json:"position"` // where the first media starts
 	}
 	if !read(w, r, &in) {
 		return
@@ -126,6 +127,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if first != nil {
 		_ = x.Add(p.Subject, p.Name, *first)
+		if in.Position > 0 {
+			_ = x.Seek(p.Subject, in.Position)
+		}
 	}
 	s.save()
 	reply(w, http.StatusOK, map[string]string{"id": id})
