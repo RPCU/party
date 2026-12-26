@@ -1,0 +1,370 @@
+// Package server is the HTTP side: the page, the sign-in and the API that the
+// page and linked programs share.
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/RPCU/party/internal/auth"
+	"github.com/RPCU/party/internal/config"
+	"github.com/RPCU/party/internal/jellyfin"
+	"github.com/RPCU/party/internal/media"
+	"github.com/RPCU/party/internal/room"
+	"github.com/RPCU/party/internal/store"
+	"github.com/RPCU/party/web"
+)
+
+// Server serves the app.
+type Server struct {
+	cfg     config.Config
+	log     *slog.Logger
+	store   *store.Store
+	auth    *auth.Auth // nil in demo mode
+	youtube *media.YouTube
+	films   *jellyfin.Supervisor // nil without Jellyfin
+	hub     *hub
+	assets  map[string]asset
+	notice  *template.Template
+	csp     string
+}
+
+type asset struct {
+	body []byte
+	etag string
+}
+
+type userKey struct{}
+
+// New prepares the server. a may be nil only in demo mode.
+func New(cfg config.Config, log *slog.Logger, st *store.Store, a *auth.Auth, y *media.YouTube) (*Server, error) {
+	if a == nil && !cfg.Demo {
+		return nil, errors.New("sign-in is required outside demo mode")
+	}
+	s := &Server{cfg: cfg, log: log, store: st, auth: a, youtube: y, hub: newHub(), assets: map[string]asset{}}
+	st.Changed = s.changed
+	if c := jellyfin.NewClient(cfg.JellyfinURL, cfg.JellyfinKey); c != nil {
+		s.films = &jellyfin.Supervisor{Client: c, Issuer: cfg.Issuer, Log: log, Changed: s.seats}
+	}
+	err := fs.WalkDir(web.FS, "static", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := web.FS.ReadFile(p)
+		sum := sha256.Sum256(b)
+		s.assets[strings.TrimPrefix(p, "static/")] = asset{b, `"` + hex.EncodeToString(sum[:8]) + `"`}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	images := "'self' https://i.ytimg.com"
+	if u, err := url.Parse(cfg.JellyfinPublic); err == nil && u.Host != "" {
+		images += " " + u.Scheme + "://" + u.Host
+	}
+	// YouTube's player needs its script and its frame, nothing else does.
+	s.csp = "default-src 'none'; script-src 'self' https://www.youtube.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; " +
+		"style-src 'self'; connect-src 'self'; img-src " + images + "; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	s.notice, err = template.ParseFS(web.FS, "notice.html")
+	return s, err
+}
+
+// Run follows Jellyfin and saves the parties until ctx ends.
+func (s *Server) Run(ctx context.Context) {
+	if s.films != nil {
+		go s.films.Run(ctx, s.store.Parties)
+	}
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if err := s.store.Save(); err != nil {
+			s.log.Error("save the parties", "error", err)
+		}
+	}
+}
+
+// Close ends the open connections, so that the program can stop.
+func (s *Server) Close() { s.hub.close() }
+
+// Handler returns the routes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	page := s.private(func(w http.ResponseWriter, r *http.Request) { s.asset(w, r, "index.html") })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok\n") })
+	mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("file") == "index.html" {
+			http.NotFound(w, r)
+			return
+		}
+		s.asset(w, r, r.PathValue("file"))
+	})
+	mux.HandleFunc("GET /auth/login", s.login)
+	mux.HandleFunc("GET /auth/callback", s.callback)
+	mux.HandleFunc("GET /auth/signed-out", s.signedOut)
+	mux.HandleFunc("POST /auth/logout", s.logout)
+
+	mux.HandleFunc("GET /{$}", page)
+	mux.HandleFunc("GET /p/{id}", page)
+	mux.HandleFunc("GET /link", page)
+
+	mux.HandleFunc("GET /api/time", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, map[string]float64{"now": float64(time.Now().UnixMicro()) / 1000})
+	})
+	mux.HandleFunc("GET /api/me", s.private(s.me))
+	mux.HandleFunc("POST /api/parties", s.private(s.create))
+	mux.HandleFunc("GET /api/parties/{id}/events", s.private(s.events))
+	mux.HandleFunc("POST /api/parties/{id}/do", s.private(s.do))
+	mux.HandleFunc("GET /api/films", s.private(s.search))
+
+	// A program asks for a code, its owner approves it here, the program gets a token.
+	mux.HandleFunc("POST /api/link", s.newLink)
+	mux.HandleFunc("POST /api/link/claim", s.claim)
+	mux.HandleFunc("GET /api/link/{code}", s.browser(s.linkName))
+	mux.HandleFunc("POST /api/link/{code}", s.browser(s.approve))
+	mux.HandleFunc("DELETE /api/devices/{id}", s.browser(s.unlink))
+
+	// Refuses writes coming from another site, on top of the SameSite cookie.
+	return s.headers(http.NewCrossOriginProtection().Handler(mux))
+}
+
+func (s *Server) headers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", s.csp)
+		h.Set("X-Content-Type-Options", "nosniff")
+		// YouTube refuses to play without knowing the site; it never gets the path,
+		// which is the invitation.
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Cache-Control", "no-store")
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) asset(w http.ResponseWriter, r *http.Request, name string) {
+	a, ok := s.assets[name]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", a.etag)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(a.body))
+}
+
+// who is the person behind a request: a browser's session or a linked program.
+func (s *Server) who(r *http.Request) (store.Person, bool) {
+	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		d, ok := s.store.Token(token)
+		return d.Who, ok
+	}
+	if s.auth == nil {
+		name := r.URL.Query().Get("as")
+		if c, err := r.Cookie("demo"); name == "" && err == nil {
+			name = c.Value
+		}
+		if name == "" {
+			name = "Demo"
+		}
+		return store.Person{Subject: "demo-" + name, Name: name, Username: name}, true
+	}
+	u, ok := s.auth.User(r)
+	return store.Person{Subject: u.Subject, Name: u.Name, Username: u.Username}, ok
+}
+
+// private lets only signed-in people and linked programs through.
+func (s *Server) private(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, ok := s.who(r)
+		switch {
+		case ok:
+			next(w, r.WithContext(context.WithValue(r.Context(), userKey{}, p)))
+		case !strings.HasPrefix(r.URL.Path, "/api/"):
+			http.Redirect(w, r, "/auth/login?"+url.Values{"next": {r.URL.RequestURI()}}.Encode(), http.StatusFound)
+		default:
+			fail(w, http.StatusUnauthorized, "Your session ended. Sign in again.")
+		}
+	}
+}
+
+// browser is private without linked programs: they can't approve others.
+func (s *Server) browser(next http.HandlerFunc) http.HandlerFunc {
+	return s.private(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			fail(w, http.StatusForbidden, "Do this in the browser.")
+			return
+		}
+		next(w, r)
+	})
+}
+
+type notice struct {
+	Title, Text, Button string
+}
+
+func (s *Server) showNotice(w http.ResponseWriter, code int, n notice) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	if err := s.notice.Execute(w, n); err != nil {
+		s.log.Warn("render page", "error", err)
+	}
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	if err := s.auth.Login(w, r, r.URL.Query().Get("next")); err != nil {
+		s.log.Warn("start sign-in", "error", err)
+		s.showNotice(w, http.StatusBadGateway, notice{"Sign-in is unavailable", "The RPCU login server did not answer. Try again in a minute.", "Try again"})
+	}
+}
+
+func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	next, err := s.auth.Callback(w, r)
+	if err != nil {
+		s.log.Warn("sign-in failed", "reason", err)
+		s.showNotice(w, http.StatusBadRequest, notice{"Sign-in didn't finish", "It took too long or was started in another tab.", "Sign in again"})
+		return
+	}
+	http.Redirect(w, r, next, http.StatusFound)
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if s.auth != nil {
+		s.auth.Logout(w)
+	}
+	http.Redirect(w, r, "/auth/signed-out", http.StatusSeeOther)
+}
+
+func (s *Server) signedOut(w http.ResponseWriter, _ *http.Request) {
+	s.showNotice(w, http.StatusOK, notice{"You're signed out", "See you at the next party.", "Sign in"})
+}
+
+func reply(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	reply(w, code, map[string]string{"error": msg})
+}
+
+func person(r *http.Request) store.Person {
+	p, _ := r.Context().Value(userKey{}).(store.Person)
+	return p
+}
+
+func read(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, "The page sent something unexpected. Reload it.")
+		return false
+	}
+	return true
+}
+
+func (s *Server) newLink(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if !read(w, r, &in) {
+		return
+	}
+	code, secret, err := s.store.NewLink(short(in.Name, "A program", 40))
+	if err != nil {
+		fail(w, http.StatusTooManyRequests, "Too many programs are being linked. Try again in ten minutes.")
+		return
+	}
+	reply(w, http.StatusOK, map[string]string{"code": code, "secret": secret, "url": s.cfg.PublicURL + "/link?code=" + code})
+}
+
+func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Secret string `json:"secret"`
+	}
+	if !read(w, r, &in) {
+		return
+	}
+	token, err := s.store.Claim(in.Secret)
+	switch {
+	case errors.Is(err, store.ErrPending):
+		reply(w, http.StatusAccepted, map[string]string{})
+	case err != nil:
+		fail(w, http.StatusNotFound, "This code is wrong or too old.")
+	default:
+		s.save()
+		reply(w, http.StatusOK, map[string]string{"token": token})
+	}
+}
+
+func (s *Server) linkName(w http.ResponseWriter, r *http.Request) {
+	name, err := s.store.Link(r.PathValue("code"))
+	if err != nil {
+		fail(w, http.StatusNotFound, "This code is wrong or too old. Start again from the program.")
+		return
+	}
+	reply(w, http.StatusOK, map[string]string{"name": name})
+}
+
+func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.Approve(r.PathValue("code"), person(r)); err != nil {
+		fail(w, http.StatusNotFound, "This code is wrong or too old. Start again from the program.")
+		return
+	}
+	s.log.Info("audit", "action", "link a program", "user", person(r).Subject)
+	reply(w, http.StatusOK, map[string]string{})
+}
+
+func (s *Server) unlink(w http.ResponseWriter, r *http.Request) {
+	s.store.Unlink(person(r).Subject, r.PathValue("id"))
+	s.save()
+	s.me(w, r)
+}
+
+func (s *Server) save() {
+	if err := s.store.Save(); err != nil {
+		s.log.Error("save", "error", err)
+	}
+}
+
+func short(text, fallback string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > limit {
+		text = string(r[:limit])
+	}
+	if text == "" {
+		return fallback
+	}
+	return text
+}
+
+// changed tells everyone in a party. It is called with the room locked.
+func (s *Server) changed(id string, st room.State) {
+	s.hub.each(id, func(c *stream) { c.send("state", st) })
+}

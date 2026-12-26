@@ -1,0 +1,176 @@
+// Package jellyfin plays a party's films in the Jellyfin apps people already
+// use. Jellyfin's own SyncPlay keeps the apps together; this package puts the
+// right apps in a group, keeps them there and repeats what they do.
+package jellyfin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/RPCU/party/internal/room"
+)
+
+// ticks are Jellyfin's unit of time.
+const ticks = 10_000_000
+
+// ErrNone is Jellyfin's "not found".
+var ErrNone = errors.New("not found in Jellyfin")
+
+// Account is a Jellyfin user.
+type Account struct{ ID, Name string }
+
+// Device is an open app.
+type Device struct {
+	ID, App, Name string
+	Playing       string
+	Position      *int64
+	Paused        bool
+}
+
+// Found is a search result.
+type Found struct {
+	ID, Type, Title, By string
+	Length              int64
+	Year                int
+}
+
+// Media is what the party plays.
+func (f Found) Media(public string) room.Media {
+	m := room.Media{
+		Kind:   "jellyfin",
+		ID:     f.ID,
+		Title:  f.Title,
+		By:     f.By,
+		Length: float64(f.Length) / ticks,
+		Art:    public + "/Items/" + f.ID + "/Images/Primary?maxHeight=360",
+	}
+	if m.By == "" && f.Year > 0 {
+		m.By = fmt.Sprint(f.Year)
+	}
+	return m
+}
+
+// Group is a SyncPlay group.
+type Group struct {
+	ID           string `json:"GroupId"`
+	State        string
+	Participants []string
+}
+
+// Client talks to the RPCU Party Bridge plugin.
+type Client struct {
+	base, key string
+	http      *http.Client
+}
+
+// NewClient returns nil without an address and a key.
+func NewClient(base, key string) *Client {
+	if base == "" || key == "" {
+		return nil
+	}
+	return &Client{base: base + "/PartyBridge/", key: key, http: &http.Client{Timeout: 6 * time.Second}}
+}
+
+func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Party-Key", c.key)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	switch {
+	case res.StatusCode == http.StatusNotFound:
+		return ErrNone
+	case res.StatusCode >= 300:
+		return fmt.Errorf("Jellyfin answered %s", res.Status) //nolint:staticcheck // a name
+	case out == nil:
+		return nil
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(out)
+}
+
+// Account finds who signed in to Jellyfin with the same RPCU account.
+func (c *Client) Account(ctx context.Context, issuer, subject string) (Account, error) {
+	var a Account
+	err := c.call(ctx, http.MethodGet, "Account?"+url.Values{"issuer": {issuer}, "subject": {subject}}.Encode(), nil, &a)
+	return a, err
+}
+
+// Devices lists someone's open apps.
+func (c *Client) Devices(ctx context.Context, account string) ([]Device, error) {
+	var d []Device
+	err := c.call(ctx, http.MethodGet, "Devices?user="+url.QueryEscape(account), nil, &d)
+	return d, err
+}
+
+// Search finds films and series someone may watch.
+func (c *Client) Search(ctx context.Context, account, text string) ([]Found, error) {
+	var f []Found
+	err := c.call(ctx, http.MethodGet, "Items?"+url.Values{"user": {account}, "search": {text}}.Encode(), nil, &f)
+	return f, err
+}
+
+// Episodes lists a series.
+func (c *Client) Episodes(ctx context.Context, account, series string) ([]Found, error) {
+	var f []Found
+	err := c.call(ctx, http.MethodGet, "Items?"+url.Values{"user": {account}, "series": {series}}.Encode(), nil, &f)
+	return f, err
+}
+
+// Item finds one film or episode someone may watch.
+func (c *Client) Item(ctx context.Context, account, id string) (Found, error) {
+	var f []Found
+	err := c.call(ctx, http.MethodGet, "Items?"+url.Values{"user": {account}, "item": {id}}.Encode(), nil, &f)
+	if err == nil && len(f) != 1 {
+		err = ErrNone
+	}
+	if err != nil {
+		return Found{}, err
+	}
+	return f[0], nil
+}
+
+func (c *Client) create(ctx context.Context, session, name string) (Group, error) {
+	var g Group
+	err := c.call(ctx, http.MethodPost, "Groups", map[string]any{"Session": session, "Name": name}, &g)
+	return g, err
+}
+
+func (c *Client) group(ctx context.Context, id, session string) (Group, error) {
+	var g Group
+	err := c.call(ctx, http.MethodGet, "Groups/"+id+"?session="+url.QueryEscape(session), nil, &g)
+	return g, err
+}
+
+func (c *Client) do(ctx context.Context, group, session, what, item string, position float64) error {
+	in := map[string]any{"Do": what, "Session": session, "Position": int64(position * ticks)}
+	if item != "" {
+		in["Item"] = item
+	}
+	return c.call(ctx, http.MethodPost, "Groups/"+group, in, nil)
+}
+
+func same(a, b string) bool {
+	return strings.EqualFold(strings.ReplaceAll(a, "-", ""), strings.ReplaceAll(b, "-", ""))
+}

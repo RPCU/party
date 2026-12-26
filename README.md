@@ -1,0 +1,77 @@
+# RPCU Party
+
+Watch or listen together, each in the app they like.
+
+- Paste a **YouTube** or **YouTube Music** link: it plays in everyone's browser,
+  a few hundredths of a second apart.
+- Search a **Jellyfin** film: it opens by itself in the Jellyfin app each person
+  already uses (browser, TV, phone, Moonfin, jellyfin-mpv-shim), and Jellyfin
+  keeps them together.
+- An invite link is all friends need. Whoever comes late catches up without
+  stopping the others; whoever loads slowly is waited for, but not for ever.
+- A queue with votes, and a party everyone controls or the host alone.
+- Programs can join too: see [Programs](#programs).
+
+One static Go binary, standard library only, and one JSON file for the data.
+Run a single replica.
+
+## How it keeps time
+
+The server says where the media is at a given moment. Every player measures how
+far its clock is from the server's, so a start set 0.6 s ahead begins at the same
+instant everywhere. Before a start each player loads until it really plays, stops
+and goes back: only then is it ready. A small drift is corrected with a short
+change of speed, a big one with a jump.
+
+## Settings
+
+| Variable                    | Default            | Description                                                            |
+| --------------------------- | ------------------ | ---------------------------------------------------------------------- |
+| `PARTY_PUBLIC_URL`          | required           | Address of the page, `https://…`. Sign-in returns to `/auth/callback`. |
+| `PARTY_OIDC_ISSUER`         | required           | OpenID Connect provider.                                               |
+| `PARTY_OIDC_CLIENT_ID`      | required           |                                                                        |
+| `PARTY_OIDC_CLIENT_SECRET`  | required           | Also encrypts the sessions: changing it signs everyone out.            |
+| `PARTY_JELLYFIN_URL`        |                    | Jellyfin, as the server reaches it. Empty: YouTube only.               |
+| `PARTY_JELLYFIN_PUBLIC_URL` | the one above      | Jellyfin, as people reach it.                                          |
+| `PARTY_JELLYFIN_API_KEY`    |                    | The bridge's key, see below.                                           |
+| `PARTY_DATA_FILE`           | `/data/party.json` |                                                                        |
+| `PARTY_LISTEN_PORT`         | `8080`             |                                                                        |
+| `PARTY_DEMO`                | `false`            | Nothing saved, no sign-in: the cookie `demo` is your name.             |
+
+A proxy in front must not cut long answers: the page keeps one open.
+
+## Jellyfin
+
+`jellyfin-bridge/` is a small Jellyfin plugin, built for one Jellyfin version
+(see `PartyBridge.csproj`). It lets RPCU Party put apps in a SyncPlay group.
+
+- Copy `PartyBridge.dll` to `plugins/RPCU Party Bridge_1.0.0.0/` in Jellyfin's
+  data folder.
+- Give Jellyfin `PARTY_BRIDGE_KEY`, 24 characters or more, and RPCU Party the same
+  value. The key opens the bridge and nothing else in Jellyfin.
+- Accounts are matched through the sign-in links that the Jellyfin Security
+  plugin keeps, never by name. Sign in to Jellyfin once with the same account.
+
+## Programs
+
+A desktop program follows a party like a page does.
+
+1. `POST /api/link` `{"name":"My player"}` gives a `code`, a `secret` and a `url`.
+   Open the `url` in the browser; the person approves.
+2. `POST /api/link/claim` `{"secret":"…"}` answers 202 until then, and then once a
+   `token`. Send it as `Authorization: Bearer …` from now on.
+3. `GET /api/me` lists the person's parties; `POST /api/parties` starts one.
+4. `GET /api/parties/{id}/events?member=<random id>&device=<name>&plays=1` streams
+   `state` events. `position` (s) is where the media is at `at` (ms, server time,
+   `GET /api/time`), and time goes on while `running`.
+5. When `rev` changes, load, then `POST /api/parties/{id}/do`
+   `{"do":"ready","member":"…","rev":1,"ready":true,"length":212}`. Say
+   `"ready":false` when it stalls. Other commands: `play`, `pause`, `seek`
+   (`position`), `next`, `add` (`link`), `ended`, `leave`.
+
+## Development
+
+```sh
+devenv shell -- go run .   # http://127.0.0.1:8080, no sign-in
+devenv shell -- go test ./...
+```

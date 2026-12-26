@@ -1,0 +1,183 @@
+using System.ComponentModel.DataAnnotations;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Jellyfin.Data.Enums;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Controller.SyncPlay;
+using MediaBrowser.Controller.SyncPlay.PlaybackRequests;
+using MediaBrowser.Controller.SyncPlay.Requests;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
+
+namespace PartyBridge;
+
+/// <summary>Someone's Jellyfin account.</summary>
+public record Account(Guid Id, string Name);
+
+/// <summary>An open app.</summary>
+public record Device(string Id, string App, string Name, Guid? Playing, long? Position, bool Paused);
+
+/// <summary>Something to watch.</summary>
+public record Found(Guid Id, string Type, string Title, string? By, long? Length, int? Year);
+
+/// <summary>A new group and its first member.</summary>
+public record NewGroup([Required] string Session, [Required] string Name);
+
+/// <summary>What to do in a group.</summary>
+public record GroupCommand([Required] string Do, [Required] string Session, Guid Item, long Position);
+
+/// <summary>Lets RPCU Party in, and nobody else: a key of its own, which opens nothing but these routes.</summary>
+[AttributeUsage(AttributeTargets.Class)]
+public sealed class PartyKeyAttribute : Attribute, IAuthorizationFilter
+{
+    private static readonly byte[] Key = Encoding.UTF8.GetBytes((Environment.GetEnvironmentVariable("PARTY_BRIDGE_KEY") ?? string.Empty).Trim());
+
+    /// <inheritdoc />
+    public void OnAuthorization(AuthorizationFilterContext context)
+    {
+        var given = Encoding.UTF8.GetBytes(context.HttpContext.Request.Headers["X-Party-Key"].ToString());
+        if (Key.Length < 24 || !CryptographicOperations.FixedTimeEquals(SHA256.HashData(given), SHA256.HashData(Key)))
+        {
+            context.Result = new NotFoundResult();
+        }
+    }
+}
+
+/// <summary>Server to server only. RPCU Party decides who may do what.</summary>
+[ApiController]
+[AllowAnonymous]
+[PartyKey]
+[ApiExplorerSettings(IgnoreApi = true)]
+[Route("PartyBridge")]
+public class BridgeController(ISessionManager sessions, ISyncPlayManager groups, IUserManager users, ILibraryManager library, IApplicationPaths paths) : ControllerBase
+{
+    private SessionInfo? Find(string id) => sessions.Sessions.FirstOrDefault(s => s.Id == id && s.UserId != Guid.Empty);
+
+    /// <summary>The account linked to a sign-in, as the Jellyfin Security plugin wrote it down.</summary>
+    [HttpGet("Account")]
+    public ActionResult<Account> GetAccount([FromQuery, Required] string issuer, [FromQuery, Required] string subject)
+    {
+        var folder = new DirectoryInfo(Path.Combine(paths.PluginConfigurationsPath, "TwoFactorAuth", "users"));
+        foreach (var file in folder.Exists ? folder.EnumerateFiles("*.json") : [])
+        {
+            if (!Guid.TryParse(Path.GetFileNameWithoutExtension(file.Name), out var id))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(System.IO.File.ReadAllBytes(file.FullName));
+                if (doc.RootElement.TryGetProperty("SsoLinks", out var links) && links.ValueKind == JsonValueKind.Array
+                    && links.EnumerateArray().Any(l => Text(l, "Subject") == subject && Text(l, "Issuer").TrimEnd('/') == issuer.TrimEnd('/'))
+                    && users.GetUserById(id) is { } user)
+                {
+                    return new Account(user.Id, user.Username);
+                }
+            }
+            catch (Exception e) when (e is JsonException or IOException)
+            {
+                // being written: the next call reads it
+            }
+        }
+
+        return NotFound();
+
+        static string Text(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : string.Empty;
+    }
+
+    /// <summary>The apps someone has open.</summary>
+    [HttpGet("Devices")]
+    public IEnumerable<Device> Devices([FromQuery, Required] Guid user) => sessions.Sessions
+        .Where(s => user != Guid.Empty && s.UserId == user && s.SessionControllers.Any(c => c.IsSessionActive))
+        .Select(s => new Device(s.Id, s.Client, s.DeviceName, s.NowPlayingItem?.Id, s.PlayState?.PositionTicks, s.PlayState?.IsPaused ?? false));
+
+    /// <summary>Films and series someone may watch, the episodes of one series, or one item.</summary>
+    [HttpGet("Items")]
+    public ActionResult<IEnumerable<Found>> Items([FromQuery, Required] Guid user, [FromQuery] string? search, [FromQuery] Guid series, [FromQuery] Guid item)
+    {
+        if (users.GetUserById(user) is not { } u)
+        {
+            return NotFound();
+        }
+
+        var query = new InternalItemsQuery(u) { Recursive = true, IsVirtualItem = false };
+        if (series != Guid.Empty)
+        {
+            query.IncludeItemTypes = [BaseItemKind.Episode];
+            query.AncestorIds = [series];
+            query.Limit = 2000;
+        }
+        else if (item != Guid.Empty)
+        {
+            query.IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode];
+            query.ItemIds = [item];
+        }
+        else if (!string.IsNullOrWhiteSpace(search))
+        {
+            query.IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series];
+            query.SearchTerm = search;
+            query.Limit = 12;
+        }
+        else
+        {
+            return BadRequest();
+        }
+
+        IEnumerable<BaseItem> found = library.GetItemList(query);
+        if (series != Guid.Empty)
+        {
+            found = found.OrderBy(i => i.ParentIndexNumber ?? 999).ThenBy(i => i.IndexNumber ?? 999);
+        }
+
+        return Ok(found.Select(i => i is Episode e
+            ? new Found(i.Id, "Episode", $"S{e.ParentIndexNumber ?? 0:00}E{e.IndexNumber ?? 0:00} {e.Name}", e.SeriesName, i.RunTimeTicks, i.ProductionYear)
+            : new Found(i.Id, i.GetType().Name, i.Name, null, i.RunTimeTicks, i.ProductionYear)));
+    }
+
+    /// <summary>Makes a group.</summary>
+    [HttpPost("Groups")]
+    public ActionResult<object> Create([FromBody] NewGroup body) => Find(body.Session) is { } session
+        ? Ok(groups.NewGroup(session, new NewGroupRequest(body.Name), CancellationToken.None))
+        : NotFound();
+
+    /// <summary>The group as one of its members sees it.</summary>
+    [HttpGet("Groups/{id:guid}")]
+    public ActionResult<object> Get(Guid id, [FromQuery, Required] string session) =>
+        Find(session) is { } s && groups.GetGroup(s, id) is { } info ? Ok(info) : NotFound();
+
+    /// <summary>Joins, leaves or controls. The session is the one it is done for, or as.</summary>
+    [HttpPost("Groups/{id:guid}")]
+    public ActionResult Do(Guid id, [FromBody] GroupCommand body)
+    {
+        if (Find(body.Session) is not { } s)
+        {
+            return NotFound();
+        }
+
+        IGroupPlaybackRequest? request = null;
+        switch (body.Do)
+        {
+            case "join": groups.JoinGroup(s, new JoinGroupRequest(id), CancellationToken.None); break;
+            case "leave": groups.LeaveGroup(s, new LeaveGroupRequest(), CancellationToken.None); break;
+            case "play": request = new PlayGroupRequest([body.Item], 0, body.Position); break;
+            case "pause": request = new PauseGroupRequest(); break;
+            case "resume": request = new UnpauseGroupRequest(); break;
+            case "seek": request = new SeekGroupRequest(body.Position); break;
+            default: return BadRequest();
+        }
+
+        if (request is not null)
+        {
+            groups.HandleRequest(s, request, CancellationToken.None);
+        }
+
+        return NoContent();
+    }
+}

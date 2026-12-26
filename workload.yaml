@@ -1,0 +1,10 @@
+# OpenChoreo workload descriptor, read by the prebuilt-image workflow (hestia).
+# No `visibility: external`: it would add a second, generated public address.
+# The only route is party.rpcu.io, from hestia's http-route trait.
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: party
+endpoints:
+  - name: endpoint-1
+    port: 8080
+    type: HTTP

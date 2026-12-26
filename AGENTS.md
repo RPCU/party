@@ -1,0 +1,42 @@
+# AGENTS.md
+
+- Go, standard library only. No build step for the page: plain CSS and two
+  JavaScript modules in `web/static`, embedded.
+- `internal/room` is the party and its clock: no HTTP, tested with `synctest`.
+  `internal/server` the page, API and live events, `internal/jellyfin` what puts
+  people's apps in a SyncPlay group and follows it, `internal/media` the links,
+  `internal/store` the JSON file and linked programs, `internal/auth` the sign-in.
+- `web/static/sync.js` is the clock and the YouTube player, `app.js` the page.
+- `jellyfin-bridge/` is the Jellyfin plugin (C#, .NET 9).
+
+## Check
+
+```sh
+devenv shell -- bash -c 'gofumpt -l . && go vet ./... && go test -race ./...'
+devenv shell -- dotnet build jellyfin-bridge -c Release
+```
+
+Timing can't be judged by the tests alone: open two browsers with the cookie
+`demo` set to two names, and compare `partyPlayer.yt.getCurrentTime()` with
+`partyPlayer.goal()`. From a datacenter address YouTube only sends about the first
+minute of a video.
+
+## Rules
+
+- `room.changed` runs with the room locked: it must not block nor call the room.
+- A player only speaks for itself: `hub.owns` checks the member's owner.
+- The party's id is the invitation. Never send it to YouTube (`Referrer-Policy`)
+  or write it to a log above Info.
+- The bridge answers 404 without its key, and matches accounts by sign-in link
+  (issuer + subject), never by name: names can be chosen.
+- The plugin is built against one Jellyfin version: rebuild it with each upgrade,
+  before Jellyfin itself is upgraded.
+- In Jellyfin, "resume" sometimes needs saying twice (the second one stops
+  waiting for apps that never answered): `Supervisor.follow` does it.
+- One replica: the parties live in memory and one file.
+- OpenChoreo alerts on any `ERROR` log line: use Warn unless data is lost.
+- The CSP allows YouTube's script and frame, no inline script or style. Texts go
+  through `textContent`.
+- The palette is the RPCU homepage's. Check dark, light and mobile.
+- Pushing to `main` builds `zot.rpcu.io/public/party:<8-char SHA>`. Promotion to
+  `public`, the production cluster, is manual. See hestia.

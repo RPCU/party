@@ -1,0 +1,175 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RPCU/party/internal/config"
+	"github.com/RPCU/party/internal/media"
+	"github.com/RPCU/party/internal/room"
+	"github.com/RPCU/party/internal/store"
+)
+
+type site struct {
+	*testing.T
+	url string
+}
+
+func demo(t *testing.T) site {
+	t.Helper()
+	yt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"title":"Song","author_name":"Band"}`)
+	}))
+	t.Cleanup(yt.Close)
+	st, err := store.Open("", func(string, room.State) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(config.Config{Demo: true}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, nil, &media.YouTube{Base: yt.URL, HTTP: yt.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	t.Cleanup(s.Close)
+	return site{t, srv.URL}
+}
+
+func (s site) call(who, method, path string, body any, header ...string) (int, map[string]any) {
+	s.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(method, s.url+path, bytes.NewReader(b))
+	if who != "" {
+		req.AddCookie(&http.Cookie{Name: "demo", Value: who})
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.Fatal(err)
+	}
+	defer res.Body.Close()
+	out := map[string]any{}
+	json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out
+}
+
+// join opens the stream and returns a function that waits for a state.
+func (s site) join(who, id, member string) (func(string, func(room.State) bool), *http.Response) {
+	s.Helper()
+	req, _ := http.NewRequestWithContext(s.Context(), "GET", s.url+"/api/parties/"+id+"/events?plays=1&member="+member, nil)
+	req.AddCookie(&http.Cookie{Name: "demo", Value: who})
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.Fatal(err)
+	}
+	s.Cleanup(func() { res.Body.Close() })
+	states := make(chan room.State, 100)
+	go func() {
+		for sc := bufio.NewScanner(res.Body); sc.Scan(); {
+			var st room.State
+			if d, ok := strings.CutPrefix(sc.Text(), "data: "); ok && json.Unmarshal([]byte(d), &st) == nil {
+				states <- st
+			}
+		}
+	}()
+	return func(what string, ok func(room.State) bool) {
+		s.Helper()
+		for limit := time.After(3 * time.Second); ; {
+			select {
+			case st := <-states:
+				if ok(st) {
+					return
+				}
+			case <-limit:
+				s.Fatalf("%s never saw: %s", who, what)
+			}
+		}
+	}, res
+}
+
+func TestPartyOfTwo(t *testing.T) {
+	s := demo(t)
+	code, r := s.call("ann", "POST", "/api/parties", map[string]string{"link": "https://youtu.be/dQw4w9WgXcQ"})
+	if code != 200 {
+		t.Fatal(code, r)
+	}
+	id := r["id"].(string)
+	ann, _ := s.join("ann", id, "member-ann")
+	bob, _ := s.join("bob", id, "member-bob")
+	bob("both", func(st room.State) bool { return len(st.Members) == 2 && st.Media.Title == "Song" && !st.Playing })
+	do := func(who string, body map[string]any) int {
+		body["member"] = "member-" + who
+		code, _ := s.call(who, "POST", "/api/parties/"+id+"/do", body)
+		return code
+	}
+	do("bob", map[string]any{"do": "play"})
+	do("ann", map[string]any{"do": "ready", "rev": 1, "ready": true, "length": 200})
+	ann("waiting for bob", func(st room.State) bool { return st.Playing && !st.Running && st.Media.Length == 200 })
+	do("bob", map[string]any{"do": "ready", "rev": 1, "ready": true})
+	ann("start", func(st room.State) bool { return st.Running })
+	if code := do("ann", map[string]any{"do": "share", "on": false}); code != 200 {
+		t.Fatal(code)
+	}
+	if code := do("bob", map[string]any{"do": "pause"}); code != 403 {
+		t.Fatalf("a guest pauses the host's party: %d", code)
+	}
+	// Speaking for someone else's player.
+	if code, _ := s.call("bob", "POST", "/api/parties/"+id+"/do", map[string]any{"do": "leave", "member": "member-ann"}); code != 409 {
+		t.Fatalf("bob removes ann: %d", code)
+	}
+	if _, res := s.join("bob", id, "member-ann"); res.StatusCode != 429 {
+		t.Fatalf("bob takes ann's place: %d", res.StatusCode)
+	}
+	do("bob", map[string]any{"do": "leave"})
+	ann("bob gone", func(st room.State) bool { return len(st.Members) == 1 })
+}
+
+func TestLinkedProgram(t *testing.T) {
+	s := demo(t)
+	_, link := s.call("", "POST", "/api/link", map[string]string{"name": "nixbook"})
+	claim := map[string]any{"secret": link["secret"]}
+	if code, _ := s.call("", "POST", "/api/link/claim", claim); code != 202 {
+		t.Fatal(code)
+	}
+	path := "/api/link/" + link["code"].(string)
+	if _, r := s.call("ann", "GET", path, nil); r["name"] != "nixbook" {
+		t.Fatal(r)
+	}
+	if code, _ := s.call("ann", "POST", path, nil, "Sec-Fetch-Site", "cross-site"); code != 403 {
+		t.Fatalf("another site approves: %d", code)
+	}
+	if code, _ := s.call("ann", "POST", path, nil); code != 200 {
+		t.Fatal(code)
+	}
+	_, r := s.call("", "POST", "/api/link/claim", claim)
+	token, _ := r["token"].(string)
+	if _, r := s.call("", "GET", "/api/me", nil, "Authorization", "Bearer "+token); r["name"] != "ann" {
+		t.Fatal(r)
+	}
+	if code, _ := s.call("", "GET", "/api/me", nil, "Authorization", "Bearer nope"); code != 401 {
+		t.Fatal(code)
+	}
+	if code, _ := s.call("", "POST", path, nil, "Authorization", "Bearer "+token); code != 403 {
+		t.Fatalf("a program approves another: %d", code)
+	}
+}
+
+func TestRefuses(t *testing.T) {
+	s := demo(t)
+	if code, _ := s.call("ann", "POST", "/api/parties", map[string]string{"link": "https://evil.test/x"}); code != 400 {
+		t.Error(code)
+	}
+	if code, _ := s.call("ann", "GET", "/api/parties/nope/events?member=member-ann", nil); code != 404 {
+		t.Error(code)
+	}
+}

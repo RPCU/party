@@ -1,0 +1,285 @@
+// Package store keeps the parties and the linked devices in one JSON file, so
+// that a restart of the server doesn't end an evening.
+package store
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/RPCU/party/internal/room"
+)
+
+// Limits.
+const (
+	keep       = 48 * time.Hour // an empty party
+	maxParties = 500
+	linkTTL    = 10 * time.Minute
+	maxLinks   = 200
+	maxDevices = 10 // per person
+	tokenIdle  = 180 * 24 * time.Hour
+)
+
+// Errors.
+var (
+	ErrFull    = errors.New("too many parties are open")
+	ErrNoLink  = errors.New("this code is wrong or too old")
+	ErrPending = errors.New("not approved yet")
+)
+
+// Person is who a device belongs to.
+type Person struct {
+	Subject  string `json:"sub"`
+	Name     string `json:"name"`
+	Username string `json:"username"`
+}
+
+// Device is a linked program, such as nixbook. Only its token's hash is kept.
+type Device struct {
+	ID   string    `json:"id"`
+	Hash string    `json:"hash"`
+	Name string    `json:"name"`
+	Who  Person    `json:"who"`
+	Made time.Time `json:"made"`
+	Used time.Time `json:"used"`
+}
+
+type link struct {
+	secret, name string
+	who          *Person
+	until        time.Time
+}
+
+type file struct {
+	Parties []room.Saved `json:"parties"`
+	Devices []Device     `json:"devices"`
+}
+
+// Store is safe for concurrent use.
+type Store struct {
+	path    string
+	mu      sync.Mutex
+	rooms   map[string]*room.Room
+	devices []Device
+	links   map[string]*link // by code
+	written []byte
+	Changed func(id string, s room.State)
+}
+
+// Open reads the file, if there is one. An empty path keeps nothing.
+func Open(path string, changed func(string, room.State)) (*Store, error) {
+	s := &Store{path: path, rooms: map[string]*room.Room{}, links: map[string]*link{}, Changed: changed}
+	if path == "" {
+		return s, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, os.MkdirAll(filepath.Dir(path), 0o700)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var f file
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, err
+	}
+	for _, p := range f.Parties {
+		s.rooms[p.ID] = room.Restore(p, time.Now, s.tell(p.ID))
+	}
+	s.devices = f.Devices
+	return s, nil
+}
+
+func (s *Store) tell(id string) func(room.State) { return func(v room.State) { s.Changed(id, v) } }
+
+// NewParty makes one. Its id is the invitation: it can't be guessed.
+func (s *Store) NewParty(name, host string) (*room.Room, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.rooms) >= maxParties {
+		return nil, "", ErrFull
+	}
+	id := rand.Text()[:16]
+	r := room.New(id, name, host, time.Now, s.tell(id))
+	s.rooms[id] = r
+	return r, id, nil
+}
+
+// Party returns one, or nil.
+func (s *Store) Party(id string) *room.Room {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rooms[id]
+}
+
+// Parties returns them all.
+func (s *Store) Parties() map[string]*room.Room {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := make(map[string]*room.Room, len(s.rooms))
+	for k, v := range s.rooms {
+		m[k] = v
+	}
+	return m
+}
+
+// Save forgets what is over and writes the file when something changed.
+func (s *Store) Save() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := file{Parties: []room.Saved{}}
+	for id, r := range s.rooms {
+		if r.Idle() > keep {
+			r.Close()
+			delete(s.rooms, id)
+			continue
+		}
+		f.Parties = append(f.Parties, r.Save())
+	}
+	slices.SortFunc(f.Parties, func(a, b room.Saved) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		return 1
+	})
+	s.devices = slices.DeleteFunc(s.devices, func(d Device) bool { return time.Since(d.Used) > tokenIdle })
+	f.Devices = s.devices
+	for code, l := range s.links {
+		if time.Now().After(l.until) {
+			delete(s.links, code)
+		}
+	}
+	if s.path == "" {
+		return nil
+	}
+	b, err := json.Marshal(f)
+	if err != nil || string(b) == string(s.written) {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	s.written = b
+	return nil
+}
+
+func hash(secret string) string {
+	h := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(h[:])
+}
+
+// NewLink starts linking a device: the person types or opens the code, the
+// device keeps the secret.
+func (s *Store) NewLink(name string) (code, secret string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.links) >= maxLinks {
+		return "", "", ErrFull
+	}
+	code, secret = rand.Text()[:8], rand.Text()+rand.Text()
+	s.links[code] = &link{secret: hash(secret), name: name, until: time.Now().Add(linkTTL)}
+	return code, secret, nil
+}
+
+// Link names the device that waits behind a code.
+func (s *Store) Link(code string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.links[code]
+	if l == nil || time.Now().After(l.until) || l.who != nil {
+		return "", ErrNoLink
+	}
+	return l.name, nil
+}
+
+// Approve gives the device to a person.
+func (s *Store) Approve(code string, who Person) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.links[code]
+	if l == nil || time.Now().After(l.until) || l.who != nil {
+		return ErrNoLink
+	}
+	l.who = &who
+	return nil
+}
+
+// Claim gives the device its token, once.
+func (s *Store) Claim(secret string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := hash(secret)
+	for code, l := range s.links {
+		if l.secret != h {
+			continue
+		}
+		if time.Now().After(l.until) {
+			break
+		}
+		if l.who == nil {
+			return "", ErrPending
+		}
+		delete(s.links, code)
+		token, now := "party_"+rand.Text()+rand.Text(), time.Now()
+		s.devices = append(s.devices, Device{ID: rand.Text()[:10], Hash: hash(token), Name: l.name, Who: *l.who, Made: now, Used: now})
+		mine := 0
+		for i := len(s.devices) - 1; i >= 0; i-- { // the oldest of too many goes
+			if s.devices[i].Who.Subject == l.who.Subject {
+				if mine++; mine > maxDevices {
+					s.devices = slices.Delete(s.devices, i, i+1)
+				}
+			}
+		}
+		return token, nil
+	}
+	return "", ErrNoLink
+}
+
+// Token returns whose token it is.
+func (s *Store) Token(token string) (Device, bool) {
+	h := hash(token)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.devices {
+		if s.devices[i].Hash == h {
+			if time.Since(s.devices[i].Used) > time.Hour {
+				s.devices[i].Used = time.Now()
+			}
+			return s.devices[i], true
+		}
+	}
+	return Device{}, false
+}
+
+// Devices lists a person's linked devices.
+func (s *Store) Devices(subject string) []Device {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := []Device{}
+	for _, d := range s.devices {
+		if d.Who.Subject == subject {
+			d.Hash = ""
+			list = append(list, d)
+		}
+	}
+	return list
+}
+
+// Unlink cuts one off.
+func (s *Store) Unlink(subject, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.devices = slices.DeleteFunc(s.devices, func(d Device) bool { return d.Who.Subject == subject && d.ID == id })
+}

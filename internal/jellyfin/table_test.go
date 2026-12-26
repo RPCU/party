@@ -1,0 +1,220 @@
+package jellyfin
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/RPCU/party/internal/room"
+)
+
+// bridge is a small Jellyfin: accounts a and b, one app each.
+type bridge struct {
+	mu     sync.Mutex
+	open   map[string]bool // account
+	in     []string
+	state  string
+	denied map[string]bool
+	log    []string
+	groups int
+}
+
+func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	q, path := r.URL.Query(), strings.TrimPrefix(r.URL.Path, "/PartyBridge/")
+	group := map[string]any{"GroupId": "g", "State": b.state, "Participants": b.in}
+	switch {
+	case path == "Account" && q.Get("subject") != "stranger":
+		json.NewEncoder(w).Encode(Account{ID: q.Get("subject"), Name: q.Get("subject")})
+	case path == "Devices":
+		list := []Device{}
+		if u := q.Get("user"); b.open[u] {
+			list = append(list, Device{ID: "s-" + u, App: "mpv", Name: "tv-" + u})
+		}
+		json.NewEncoder(w).Encode(list)
+	case path == "Groups":
+		var in struct{ Session string }
+		json.NewDecoder(r.Body).Decode(&in)
+		b.groups++
+		b.in, b.state = []string{strings.TrimPrefix(in.Session, "s-")}, "Idle"
+		group["Participants"], group["State"] = b.in, b.state
+		json.NewEncoder(w).Encode(group)
+	case strings.HasPrefix(path, "Groups/") && r.Method == http.MethodGet && len(b.in) > 0:
+		json.NewEncoder(w).Encode(group)
+	case strings.HasPrefix(path, "Groups/") && r.Method == http.MethodPost:
+		var in struct{ Do, Session string }
+		json.NewDecoder(r.Body).Decode(&in)
+		who := strings.TrimPrefix(in.Session, "s-")
+		b.log = append(b.log, in.Do+" "+who)
+		switch in.Do {
+		case "join":
+			if !b.denied[who] && !slices.Contains(b.in, who) {
+				b.in = append(b.in, who)
+			}
+		case "leave":
+			b.in = slices.DeleteFunc(b.in, func(x string) bool { return x == who })
+		case "play", "seek":
+			b.state = "Waiting"
+		case "pause":
+			b.state = "Paused"
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (b *bridge) set(f func()) { b.mu.Lock(); defer b.mu.Unlock(); f() }
+
+func (b *bridge) did(what string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Contains(b.log, what)
+}
+
+func setup(t *testing.T) (*bridge, *Supervisor, *room.Room, func(string)) {
+	t.Helper()
+	b := &bridge{open: map[string]bool{"a": true, "b": true}, denied: map[string]bool{}}
+	srv := httptest.NewServer(b)
+	t.Cleanup(srv.Close)
+	s := &Supervisor{Client: NewClient(srv.URL, "k"), Issuer: "i", Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Changed: func(string, []Seat) {}}
+	r := room.New("p", "P", "a", time.Now, func(room.State) {})
+	r.Join("m-a", "a", "A", "", true)
+	r.Join("m-b", "b", "B", "", true)
+	if err := r.Add("a", "A", room.Media{Kind: "jellyfin", ID: "f", Length: 6000}); err != nil {
+		t.Fatal(err)
+	}
+	return b, s, r, func(want string) {
+		t.Helper()
+		s.Tick(t.Context(), map[string]*room.Room{"p": r})
+		got := []string{}
+		for _, x := range s.Seats("p") {
+			got = append(got, x.Status)
+		}
+		if strings.Join(got, " ") != want {
+			t.Fatalf("seats: %v, want %s", got, want)
+		}
+	}
+}
+
+func TestEveryoneThenPlay(t *testing.T) {
+	b, s, r, look := setup(t)
+	look("none none")
+	s.Choose(context.Background(), "p", r, "a", "A", "tv-a")
+	look("joined none")
+	if b.did("play a") {
+		t.Fatal("starts while someone still chooses")
+	}
+	b.set(func() { b.open["b"] = false })
+	s.Choose(context.Background(), "p", r, "b", "B", Any)
+	look("joined waiting")
+	b.set(func() { b.open["b"] = true }) // the TV is switched on
+	look("joined joined")
+	if !b.did("join b") || !(b.did("play a") || b.did("play b")) || b.groups != 1 {
+		t.Fatalf("%v", b.log)
+	}
+	b.set(func() { b.state = "Playing" })
+	look("joined joined")
+	if !r.State().Running {
+		t.Fatal("the party doesn't follow")
+	}
+	b.set(func() { b.state = "Paused" }) // in an app
+	look("joined joined")
+	if r.State().Playing {
+		t.Fatal("a pause in an app is not repeated")
+	}
+	if err := r.Start("a", room.Media{Kind: "youtube", ID: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	look("open open")
+	if !b.did("leave a") || !b.did("leave b") {
+		t.Fatal("the apps stay in the group")
+	}
+}
+
+func TestStartWithoutWaiting(t *testing.T) {
+	b, s, r, look := setup(t)
+	s.Choose(context.Background(), "p", r, "a", "A", Any)
+	look("joined none")
+	if err := s.Control(context.Background(), "p", r, "resume", 0); err != nil {
+		t.Fatal(err)
+	}
+	look("joined none")
+	if !b.did("play a") {
+		t.Fatal("doesn't start")
+	}
+}
+
+func TestComingAndGoing(t *testing.T) {
+	b, s, r, look := setup(t)
+	s.Choose(context.Background(), "p", r, "a", "A", Any)
+	s.Choose(context.Background(), "p", r, "b", "B", Any)
+	look("joined joined")
+	// The app closes, then opens again: it comes back by itself.
+	b.set(func() { b.open["b"], b.in = false, []string{"a"} })
+	look("joined waiting")
+	b.set(func() { b.open["b"] = true })
+	look("joined joined")
+	// Its owner leaves in the app: it is not pulled back.
+	b.set(func() { b.in = []string{"a"} })
+	look("joined left")
+	look("joined left")
+	// Jellyfin restarts: the group is made again.
+	b.set(func() { b.in = nil })
+	look("joined left")
+	if b.groups != 2 {
+		t.Fatalf("%d groups", b.groups)
+	}
+}
+
+func TestTheEnd(t *testing.T) {
+	b, s, r, look := setup(t)
+	if err := r.Add("a", "A", room.Media{Kind: "jellyfin", ID: "second", Length: 60}); err != nil {
+		t.Fatal(err)
+	}
+	s.Choose(context.Background(), "p", r, "a", "A", Any)
+	s.Choose(context.Background(), "p", r, "b", "B", Any)
+	look("joined joined")
+	b.set(func() { b.state = "Playing" })
+	r.Sync(r.State().Rev, true, true, 5990)
+	b.set(func() { b.in = []string{"a"} }) // b's app stops a little early
+	look("joined open")
+	r.Sync(r.State().Rev, true, true, 5999.9)
+	look("joined open")
+	if m := r.State().Media; m == nil || m.ID != "second" {
+		t.Fatalf("%+v", m)
+	}
+	look("joined joined")
+	b.set(func() { b.in = []string{"a"} }) // b's app leaves late
+	look("joined open")
+	time.Sleep(1010 * time.Millisecond)
+	look("joined joined")
+	r.Sync(r.State().Rev, true, true, 59.9)
+	look("joined joined")
+	if r.State().Media != nil {
+		t.Fatal("never ends")
+	}
+	look("open open")
+}
+
+func TestDeniedAndUnknown(t *testing.T) {
+	b, s, r, look := setup(t)
+	b.set(func() { b.denied["b"] = true })
+	s.Choose(context.Background(), "p", r, "a", "A", Any)
+	s.Choose(context.Background(), "p", r, "b", "B", Any)
+	r.Join("m-c", "stranger", "C", "", true)
+	for range 4 {
+		s.Tick(context.Background(), map[string]*room.Room{"p": r})
+		time.Sleep(1010 * time.Millisecond)
+	}
+	look("joined denied account")
+}

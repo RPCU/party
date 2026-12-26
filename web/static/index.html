@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>RPCU Party</title>
+    <link rel="icon" href="/static/favicon.png">
+    <link rel="apple-touch-icon" href="/static/app-icon.png">
+    <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/theme.js"></script>
+    <script src="/static/app.js" type="module"></script>
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/"><img src="/static/logo.png" alt="" width="32" height="32"><span>RPCU <b>Party</b></span></a>
+      <span class="demo" id="demo" hidden>Demo</span>
+      <span class="who" id="who"></span>
+      <button class="icon-btn" id="theme" type="button" aria-label="Switch between light and dark"></button>
+      <form method="post" action="/auth/logout"><button class="btn quiet" type="submit">Sign out</button></form>
+    </header>
+    <main class="page" id="main"></main>
+    <div class="toasts" id="toasts" role="status"></div>
+    <noscript><p class="notice">This page needs JavaScript.</p></noscript>
+  </body>
+</html>

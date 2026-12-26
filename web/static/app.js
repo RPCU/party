@@ -1,0 +1,455 @@
+import { Clock, Player, position } from './sync.js'
+
+const $ = id => document.getElementById(id)
+const main = $('main')
+
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag)
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+    else if (k in el && k !== 'list') el[k] = v
+    else el.setAttribute(k, v === true ? '' : v)
+  }
+  el.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false))
+  return el
+}
+
+const paths = {
+  play: 'M7 4.5v15l12-7.5z', pause: 'M8 5v14M16 5v14', next: 'M5 5l10 7-10 7zM19 5v14', up: 'M12 19V6M6 12l6-6 6 6',
+  x: 'M6 6l12 12M18 6L6 18', sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M6 6L4.5 4.5M19.5 19.5L18 18M18 6l1.5-1.5M4.5 19.5L6 18M12 8a4 4 0 100 8 4 4 0 000-8z',
+  moon: 'M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z', sound: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9a4.5 4.5 0 010 6', link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1-1',
+}
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('class', 'i')
+  svg.setAttribute('aria-hidden', 'true')
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  p.setAttribute('d', paths[name])
+  svg.append(p)
+  return svg
+}
+
+function toast(text, bad) {
+  const el = h('div', { className: `toast ${bad ? 'bad' : ''}` }, text)
+  $('toasts').append(el)
+  setTimeout(() => el.remove(), 5000)
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) })
+  const data = await res.json().catch(() => ({}))
+  if (res.status === 401) location.assign(`/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`)
+  if (!res.ok) throw Object.assign(new Error(data.error || 'RPCU Party did not answer. Try again.'), { status: res.status })
+  return data
+}
+const attempt = f => async (...a) => { try { return await f(...a) } catch (e) { toast(e.message, true) } }
+
+function theme() {
+  const dark = () => (document.documentElement.dataset.theme ?? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')) === 'dark'
+  const draw = () => $('theme').replaceChildren(icon(dark() ? 'sun' : 'moon'))
+  $('theme').addEventListener('click', () => {
+    localStorage.setItem('theme', document.documentElement.dataset.theme = dark() ? 'light' : 'dark')
+    draw()
+  })
+  draw()
+}
+
+const clip = t => {
+  t = Math.max(0, Math.floor(t || 0))
+  const s = String(t % 60).padStart(2, '0'), m = Math.floor(t / 60) % 60, hrs = Math.floor(t / 3600)
+  return hrs ? `${hrs}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
+}
+const art = m => h('img', { src: m.art, alt: '', className: m.kind === 'jellyfin' ? 'tall' : '', loading: 'lazy', onerror: e => { e.target.style.visibility = 'hidden' } })
+
+// finder is the one box to choose with: a YouTube link, or a film's name.
+function finder(label, pick) {
+  const found = h('div', { className: 'list', hidden: true })
+  const input = h('input', {
+    type: 'text', autocomplete: 'off', 'aria-label': 'What to play',
+    placeholder: me.jellyfin ? 'YouTube link, or the name of a film or series' : 'YouTube or YouTube Music link',
+  })
+  const isLink = t => /^(https?:\/\/)?([a-z-]+\.)*(youtube\.com|youtu\.be|youtube-nocookie\.com)\//i.test(t.trim())
+  const choose = async what => {
+    await pick(what)
+    input.value = ''
+    found.hidden = true
+  }
+  let last = 0, wait
+  const show = async query => {
+    const turn = ++last
+    try {
+      const r = await api('GET', `/api/films?${new URLSearchParams(query)}`)
+      if (turn !== last) return
+      found.replaceChildren(...r.found.map(m => h('button', {
+        type: 'button', className: 'row',
+        onclick: attempt(() => (m.series ? show({ series: m.id }) : choose({ item: m.id }))),
+      }, art(m), h('span', { className: 'txt' }, h('b', {}, m.title), h('small', {}, m.series ? 'Series: choose an episode' : [m.by, m.length ? clip(m.length) : ''].filter(Boolean).join(' · '))))))
+      if (!r.found.length) found.replaceChildren(h('p', { className: 'hint' }, 'Nothing in Jellyfin has this name.'))
+    } catch (e) {
+      if (turn !== last) return
+      found.replaceChildren(h('p', { className: 'hint' }, e.message, ' ', e.status === 409 && h('a', { href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin')))
+    }
+    found.hidden = false
+  }
+  input.addEventListener('input', () => {
+    clearTimeout(wait)
+    const t = input.value.trim()
+    if (!me.jellyfin || t.length < 2 || isLink(t) || t.includes('://')) { last++; found.hidden = true; return }
+    wait = setTimeout(() => show({ q: t }), 250)
+  })
+  const button = h('button', { className: 'btn primary', type: 'submit' }, label)
+  return h('div', { className: 'find' }, h('form', {
+    onsubmit: async e => {
+      e.preventDefault()
+      const t = input.value.trim()
+      if (!isLink(t) && me.jellyfin && t && !t.includes('://')) return show({ q: t })
+      button.disabled = true
+      await attempt(choose)({ link: t })
+      button.disabled = false
+    },
+  }, input, button), found)
+}
+
+// ---------------------------------------------------------------- home
+
+function home() {
+  const open = attempt(async what => {
+    const r = await api('POST', '/api/parties', what.link === '' ? {} : what)
+    sessionStorage.setItem('joined', r.id)
+    location.assign(`/p/${r.id}`)
+  })
+  main.replaceChildren(
+    h('section', { className: 'start' },
+      h('h1', {}, 'Watch or listen together'),
+      h('p', {}, me.jellyfin
+        ? 'Paste a YouTube link or search Jellyfin, then send the invite link to your friends. Everyone sees the same picture at the same time, each in the app they like.'
+        : 'Paste a YouTube link, then send the invite link to your friends. Everyone hears and sees the same thing at the same time.'),
+      finder('Start a party', open),
+      h('p', { className: 'hint' }, 'You can also start without anything and choose together.')),
+    ...(me.parties.length ? [h('h2', { className: 'section' }, 'Your parties')] : []),
+    h('div', { className: 'list' }, me.parties.map(p => h('a', { className: 'row', href: `/p/${p.id}` },
+      p.media && art(p.media),
+      h('span', { className: 'txt' }, h('b', {}, p.name), h('small', {}, p.media ? p.media.title : 'Nothing playing yet')),
+      p.people.length ? h('span', { className: 'pill good' }, `${p.people.length} here`) : h('span', { className: 'pill' }, 'Empty')))),
+    ...(me.devices.length ? [
+      h('h2', { className: 'section' }, 'Linked programs'),
+      h('div', { className: 'list' }, me.devices.map(d => h('div', { className: 'row' },
+        h('span', { className: 'txt' }, h('b', {}, d.name), h('small', {}, `Linked ${new Date(d.made).toLocaleDateString()}`)),
+        h('button', { className: 'btn quiet', type: 'button', onclick: attempt(async () => { me = await api('DELETE', `/api/devices/${d.id}`); home() }) }, 'Unlink')))),
+    ] : []))
+}
+
+// ---------------------------------------------------------------- linking a program
+
+async function link() {
+  const code = new URLSearchParams(location.search).get('code') ?? ''
+  const say = (title, text, ...more) => main.replaceChildren(h('section', { className: 'idle' }, h('h2', {}, title), h('p', {}, text), ...more))
+  try {
+    const { name } = await api('GET', `/api/link/${encodeURIComponent(code)}`)
+    say(`Link “${name}” to your account?`, 'It will join parties as you. Only accept if you just asked for this on your own computer.',
+      h('button', {
+        className: 'btn primary', type: 'button',
+        onclick: attempt(async () => { await api('POST', `/api/link/${encodeURIComponent(code)}`, {}); say('Linked', `Go back to ${name}: it is ready.`) }),
+      }, 'Link it'), h('a', { className: 'btn quiet', href: '/' }, 'No, cancel'))
+  } catch (e) { say('This link does not work', e.message) }
+}
+
+// ---------------------------------------------------------------- party
+
+class Party {
+  member = crypto.randomUUID()
+  seekHeld = false
+  notes = new Map()
+
+  constructor(id) {
+    this.id = id
+    this.clock = new Clock()
+    this.here = localStorage.getItem('here') !== 'no' // play on this device
+  }
+
+  async run() {
+    // One click before anything plays: browsers only allow sound after it.
+    // The player is there before the click, or the click wouldn't count for it.
+    this.layout()
+    if (sessionStorage.getItem('joined') !== this.id) await this.door()
+    sessionStorage.setItem('joined', this.id)
+    this.clock.start()
+    this.connect()
+    addEventListener('pagehide', () => navigator.sendBeacon(`/api/parties/${this.id}/do`, new Blob([JSON.stringify({ do: 'leave', member: this.member })], { type: 'application/json' })))
+    addEventListener('pageshow', e => { if (e.persisted) this.connect() })
+    setInterval(() => this.time(), 250)
+  }
+
+  door() {
+    return new Promise(ok => {
+      const door = h('dialog', { className: 'door', oncancel: e => e.preventDefault() },
+        h('h2', {}, `${me.name}, you're invited`), h('p', {}, 'Your friends will see that you joined.'),
+        h('button', { className: 'btn primary', type: 'button', autofocus: true, onclick: () => { door.close(); door.remove(); ok() } }, 'Join the party'),
+        h('a', { className: 'btn quiet', href: '/' }, 'Not now'))
+      document.body.append(door)
+      door.showModal()
+    })
+  }
+
+  connect() {
+    this.events?.close()
+    const q = new URLSearchParams({ member: this.member, plays: this.here ? 1 : 0, device: 'Browser' })
+    const es = this.events = new EventSource(`/api/parties/${this.id}/events?${q}`)
+    es.addEventListener('state', e => { this.note('net'); this.update(JSON.parse(e.data)) })
+    es.addEventListener('films', e => { this.films = JSON.parse(e.data); this.remember(); this.draw() })
+    es.onerror = async () => {
+      if (this.over) return
+      this.note('net', 'warn', 'Connection lost. Coming back…')
+      if (es.readyState !== EventSource.CLOSED) return
+      // The server refused: find out why, and try again unless it is final.
+      const res = await fetch(`/api/parties/${this.id}/do`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => null)
+      if (res?.status === 401) return location.reload()
+      if (res?.status === 404) return this.end()
+      setTimeout(() => this.connect(), 2000)
+    }
+  }
+
+  end() {
+    this.over = true
+    this.player?.close()
+    main.replaceChildren(h('section', { className: 'idle' }, h('h2', {}, 'This party is over'), h('p', {}, 'The link is wrong, or nobody was there for two days.'), h('a', { className: 'btn primary', href: '/' }, 'Start a new one')))
+  }
+
+  send(what, more) { return api('POST', `/api/parties/${this.id}/do`, { do: what, member: this.member, ...more }) }
+  act(what, more) { return attempt(() => this.send(what, more))() }
+  // Reports have to arrive: the others wait for them.
+  async report(rev, ready, length) {
+    for (let i = 0; i < 5 && rev === this.s.rev; i++) {
+      try { return await this.send('ready', { rev, ready, length }) } catch { await new Promise(ok => setTimeout(ok, 400 * (i + 1))) }
+    }
+  }
+
+  layout() {
+    const u = this.ui = {
+      title: h('h1'), notes: h('div', { 'aria-live': 'polite' }), stage: h('div'), video: h('div', { className: 'screen', hidden: true }),
+      play: h('button', { className: 'play', type: 'button', onclick: () => this.act(this.s.playing ? 'pause' : 'play') }),
+      name: h('b'), by: h('small'), status: h('span', { className: 'pill' }),
+      next: h('button', { className: 'icon-btn', type: 'button', title: 'Next', 'aria-label': 'Next', onclick: () => this.act('next', { rev: this.s.rev }) }, icon('next')),
+      vol: h('input', { type: 'range', className: 'vol', min: 0, max: 100, 'aria-label': 'Your volume', value: localStorage.getItem('volume') ?? 80, oninput: e => this.player?.setVolume(Number(e.target.value)) }),
+      at: h('span', { className: 'num' }, '0:00'), length: h('span', { className: 'num' }),
+      seek: h('input', {
+        type: 'range', min: 0, max: 1, step: 1, value: 0, 'aria-label': 'Position',
+        oninput: e => { this.seekHeld = true; u.at.textContent = clip(e.target.value) },
+        onchange: e => { this.seekHeld = false; this.act('seek', { position: Number(e.target.value) }) },
+      }),
+      people: h('div', { className: 'list' }), queue: h('div', { className: 'list' }),
+      shared: h('input', { type: 'checkbox', onchange: e => this.act('share', { on: e.target.checked }) }),
+      here: h('input', { type: 'checkbox', checked: this.here, onchange: e => this.playHere(e.target.checked) }),
+    }
+    u.bar = h('div', { className: 'bar' },
+      h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.next, u.vol),
+      h('div', { className: 'seek' }, u.at, u.seek, u.length))
+    u.shareRow = h('label', { className: 'check' }, u.shared, 'Everyone can control')
+    u.hereRow = h('label', { className: 'check' }, u.here, 'Play on this device')
+    main.replaceChildren(h('div', { className: 'party' },
+      h('div', { className: 'party-head' }, u.title, h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link')),
+      h('div', {}, u.notes, h('div', { className: 'stage' }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.send('add', what)))),
+      h('div', { className: 'side' },
+        h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.hereRow)),
+        h('section', {}, h('h2', {}, 'Up next'), u.queue))))
+    if (this.here) this.open()
+  }
+
+  open() {
+    this.player = new Player(this.ui.video, this.clock, {
+      ready: (rev, ready, length) => this.report(rev, ready, length),
+      ended: rev => this.send('ended', { rev }).catch(() => {}),
+      blocked: on => (on
+        ? this.note('blocked', 'warn', 'Your browser is waiting for a click before it plays.', h('button', { className: 'btn', type: 'button', onclick: () => this.player?.retry() }, 'Play'))
+        : this.note('blocked')),
+      silent: on => (on
+        ? this.note('silent', 'warn', 'Your browser keeps the sound off until you click.', h('button', { className: 'btn primary', type: 'button', onclick: () => this.player?.sound() }, 'Turn the sound on'))
+        : this.note('silent')),
+      broken: () => this.note('broken', 'bad', "YouTube doesn't let this video play here.", h('button', { className: 'btn', type: 'button', onclick: () => this.act('next', { rev: this.s.rev }) }, 'Skip it')),
+      user: playing => this.act(playing ? 'play' : 'pause'),
+    })
+    window.partyPlayer = this.player
+    this.player.open().catch(e => this.note('broken', 'bad', `${e.message}. A content blocker may stop it.`))
+  }
+
+  async invite() {
+    const url = `${me.url || location.origin}/p/${this.id}`
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) return navigator.share({ title: 'RPCU Party', url }).catch(() => {})
+    try { await navigator.clipboard.writeText(url); toast('Invite link copied. Paste it to your friends.') } catch { prompt('Copy this link:', url) }
+  }
+
+  playHere(on) {
+    this.here = on
+    localStorage.setItem('here', on ? 'yes' : 'no')
+    this.shown = undefined
+    if (on) this.open()
+    else { this.player.close(); this.player = null }
+    this.connect()
+  }
+
+  // note shows one message of a kind, or takes it away.
+  note(kind, tone, text, ...more) {
+    if (!text) { if (this.notes.delete(kind)) this.ui.notes.replaceChildren(...this.notes.values()); return }
+    if (this.notes.get(kind)?.dataset.text === text) return
+    const el = h('div', { className: `message ${tone}` }, h('span', {}, text), ...more)
+    el.dataset.text = text
+    this.notes.set(kind, el)
+    this.ui.notes.replaceChildren(...this.notes.values())
+  }
+
+  update(s) {
+    if (this.s && s.seq < this.s.seq && s.rev <= this.s.rev) { /* the server restarted: its word counts */ }
+    this.s = s
+    this.stage()
+    if (this.shown === 'video') this.player?.update(s)
+    this.draw()
+  }
+
+  // stage shows the right thing: the video, the film's card, or nothing yet.
+  stage() {
+    const m = this.s.media
+    const kind = !m ? 'none' : m.kind === 'jellyfin' ? 'film' : this.here ? 'video' : 'remote'
+    if (kind === this.shown) return
+    this.shown = kind
+    for (const n of ['blocked', 'silent', 'broken']) this.note(n)
+    const u = this.ui
+    u.video.hidden = kind !== 'video'
+    u.stage.hidden = kind === 'video'
+    if (kind !== 'video') this.player?.park()
+    if (kind === 'none') {
+      u.stage.replaceChildren(h('div', { className: 'idle' }, h('h2', {}, 'Nothing playing yet'), h('p', {}, me.jellyfin ? 'Paste a YouTube link or search a film below.' : 'Paste a YouTube link below.')))
+    } else if (kind === 'remote') {
+      u.stage.replaceChildren(h('div', { className: 'idle' }, h('h2', {}, 'Playing on your other device'), h('p', {}, 'This page is your remote control.')))
+    }
+  }
+
+  // The app chosen last time is chosen again.
+  remember() {
+    const mine = this.films?.mine, last = localStorage.getItem('screen')
+    if (!last || !mine || mine.want || mine.status !== 'none' || this.s?.media?.kind !== 'jellyfin' || this.asked === this.s.rev) return
+    this.asked = this.s.rev
+    this.act('screen', { screen: last })
+  }
+
+  screen(name) {
+    if (name) localStorage.setItem('screen', name)
+    else localStorage.removeItem('screen')
+    this.asked = this.s.rev
+    this.act('screen', { screen: name })
+  }
+
+  film() {
+    const m = this.s.media, mine = this.films?.mine ?? { status: 'none', open: [], want: '' }
+    const key = JSON.stringify([m.id, mine])
+    if (this.filmKey === key && this.ui.stage.querySelector('.film')) return
+    this.filmKey = key
+    const text = {
+      none: mine.open.length ? 'Choose where you watch. The film opens there by itself.' : 'Open Jellyfin on your TV, phone or computer: it shows up here.',
+      account: 'Sign in to Jellyfin once with your RPCU account, then come back here.',
+      waiting: mine.want === '*' ? 'Now open Jellyfin wherever you like: it joins by itself.' : `Open Jellyfin on ${mine.want}: it joins by itself.`,
+      open: 'Joining…', joined: 'You are in. Play, pause and jump here or in your app, it is the same for everyone.',
+      left: 'You left from your app. Choose it again to come back.',
+      denied: "Your Jellyfin account can't see this film, so your app can't join.",
+    }[mine.status]
+    const button = (name, label) => h('button', { className: 'btn', type: 'button', 'aria-pressed': mine.want === name ? 'true' : 'false', onclick: () => this.screen(mine.want === name ? '' : name) }, label)
+    const names = new Set()
+    const open = mine.open.filter(d => !names.has(d.name) && names.add(d.name))
+    this.ui.stage.replaceChildren(h('div', { className: 'film' }, h('img', { src: m.art, alt: '' }), h('div', {},
+      h('h2', {}, 'Where do you watch?'),
+      h('p', { className: 'hint' }, text),
+      mine.status !== 'account' && h('div', { className: 'choices' },
+        open.map(d => button(d.name, `${d.name} (${d.app})`)),
+        mine.want && mine.want !== '*' && !names.has(mine.want) ? button(mine.want, mine.want) : null,
+        button('*', 'The next app I open')),
+      h('a', { href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin in a tab'))))
+  }
+
+  draw() {
+    const { s, ui: u } = this
+    if (!s) return
+    const m = s.media, film = m?.kind === 'jellyfin'
+    const mayControl = s.shared || s.host === me.id
+    document.title = m ? `${m.title} · RPCU Party` : `${s.name} · RPCU Party`
+    u.title.textContent = s.name
+    u.bar.hidden = !m
+    if (film) { this.film(); this.remember() }
+    u.vol.hidden = film || !this.here
+    u.hereRow.hidden = film
+    u.shared.checked = s.shared
+    u.shared.disabled = s.host !== me.id
+    if (m) {
+      u.name.textContent = m.title
+      u.by.textContent = m.by ?? ''
+      u.play.replaceChildren(icon(s.playing ? 'pause' : 'play'))
+      u.play.setAttribute('aria-label', s.playing ? 'Pause for everyone' : 'Play for everyone')
+      u.play.disabled = u.next.disabled = u.seek.disabled = !mayControl
+      u.seek.max = m.length || 1
+      u.length.textContent = m.length ? clip(m.length) : ''
+      u.seek.disabled ||= !m.length
+    }
+    this.people(film)
+    const waitingFor = film
+      ? (this.films?.seats ?? []).filter(x => !['joined', 'left', 'denied'].includes(x.status)).map(x => (x.user === me.id ? 'you' : x.name))
+      : s.members.filter(x => x.state === 'loading').map(x => (x.user === me.id ? 'you' : x.name))
+    const late = s.playing && !s.running && waitingFor.length
+    u.status.hidden = !m || (!late && s.playing && s.running)
+    u.status.className = `pill ${late ? 'warn' : ''}`
+    u.status.textContent = late ? `Waiting for ${[...new Set(waitingFor)].join(', ')}` : s.playing ? 'Starting' : 'Paused'
+    // One slow person never blocks the others.
+    if (film && late && mayControl) this.note('late', 'warn', 'Some people have no app ready. They can join in the middle.', h('button', { className: 'btn', type: 'button', onclick: () => this.act('play') }, 'Start now'))
+    else this.note('late')
+    if (m && !s.playing && s.position < 1 && new Set(s.members.map(x => x.user)).size === 1) this.note('alone', 'good', 'Loaded. Send the invite link to your friends, then press play when everyone is here.')
+    else this.note('alone')
+
+    u.queue.replaceChildren(...s.queue.map(e => h('div', { className: 'row' }, art(e),
+      h('span', { className: 'txt' }, h('b', { title: e.title }, e.title), h('small', {}, `Added by ${e.addedBy}`)),
+      h('button', { className: 'icon-btn vote', type: 'button', title: 'Vote', 'aria-label': `Vote for ${e.title}`, 'aria-pressed': e.votes?.includes(me.id) ? 'true' : 'false', onclick: () => this.act('vote', { key: e.key }) }, icon('up'), String(e.votes?.length ?? 0)),
+      mayControl && h('button', { className: 'icon-btn delete', type: 'button', title: 'Remove', 'aria-label': `Remove ${e.title}`, onclick: () => this.act('remove', { key: e.key }) }, icon('x')))))
+    if (!s.queue.length) u.queue.replaceChildren(h('p', { className: 'hint' }, 'Add more below the player. The most wanted plays first.'))
+    this.time()
+  }
+
+  people(film) {
+    const labels = {
+      ready: ['good', 'In sync'], loading: ['warn', 'Loading'], behind: ['warn', 'Catching up'], watching: ['', 'Here'],
+      joined: ['good', 'In sync'], open: ['warn', 'Joining'], waiting: ['warn', 'Opening the app'], none: ['warn', 'Choosing'], account: ['bad', 'No Jellyfin yet'], left: ['', 'Left'], denied: ['bad', "Can't see it"],
+    }
+    const order = ['ready', 'behind', 'loading', 'watching']
+    const all = new Map()
+    for (const x of this.s.members) {
+      const old = all.get(x.user)
+      if (!old || order.indexOf(x.state) < order.indexOf(old.state)) all.set(x.user, x)
+    }
+    if (film) for (const x of this.films?.seats ?? []) all.set(x.user, { ...x, state: x.status })
+    this.ui.people.replaceChildren(...[...all.values()].map(x => {
+      const [tone, text] = this.s.media ? labels[x.state] : ['good', 'Here']
+      const where = x.device && x.device !== 'Browser' ? x.device : ''
+      return h('div', { className: 'row' }, h('span', { className: 'txt' }, h('b', {}, x.name + (x.user === me.id ? ' (you)' : '')), h('small', {}, [x.user === this.s.host ? 'Host' : '', where].filter(Boolean).join(' · '))), h('span', { className: `pill ${tone}` }, text))
+    }))
+  }
+
+  time() {
+    if (!this.s?.media || this.seekHeld) return
+    const p = position(this.s, this.clock.now())
+    this.ui.at.textContent = clip(p)
+    this.ui.seek.value = p
+  }
+}
+
+// ---------------------------------------------------------------- start
+
+let me
+theme()
+try {
+  me = await api('GET', '/api/me')
+  $('who').textContent = me.name
+  $('demo').hidden = !me.demo
+  const party = location.pathname.match(/^\/p\/([^/]+)$/)
+  if (party) await new Party(party[1]).run()
+  else if (location.pathname === '/link') await link()
+  else home()
+} catch (e) {
+  main.replaceChildren(h('section', { className: 'idle' }, h('h2', {}, 'RPCU Party did not open'), h('p', {}, e.message), h('button', { className: 'btn', type: 'button', onclick: () => location.reload() }, 'Try again')))
+}
