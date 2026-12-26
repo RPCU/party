@@ -197,8 +197,12 @@ func (f *follower) update(s room.State) {
 	f.plan()
 }
 
-// has tells whether the mpv we were given is already on this video.
+// has tells whether the mpv we were given is already on this video. One that
+// still loads can't be moved: it is as good as another.
 func (f *follower) has(id string) bool {
+	if _, ok := f.p.number("time-pos"); !ok {
+		return false
+	}
 	d, err := f.p.call("get_property", "path")
 	var path string
 	return err == nil && json.Unmarshal(d, &path) == nil && path == fmt.Sprintf(f.Source, id)
