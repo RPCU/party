@@ -41,7 +41,9 @@ type Server struct {
 	hub     *hub
 	assets  map[string]asset
 	notice  *template.Template
-	csp     string
+	// previewPage is the card.
+	previewPage *template.Template
+	csp         string
 }
 
 type poster interface {
@@ -94,6 +96,9 @@ func New(cfg config.Config, log *slog.Logger, st *store.Store, a *auth.Auth, y *
 	// YouTube's player needs its script and its frame, nothing else does.
 	s.csp = "default-src 'none'; script-src 'self' https://www.youtube.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; " +
 		"style-src 'self'; connect-src 'self'; img-src " + images + "; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	if s.previewPage, err = template.ParseFS(web.FS, "card.html"); err != nil {
+		return nil, err
+	}
 	s.notice, err = template.ParseFS(web.FS, "notice.html")
 	return s, err
 }
@@ -255,6 +260,8 @@ func (s *Server) private(next http.HandlerFunc) http.HandlerFunc {
 		switch {
 		case ok:
 			next(w, r.WithContext(context.WithValue(r.Context(), userKey{}, p)))
+		case !strings.HasPrefix(r.URL.Path, "/api/") && fromChat(r):
+			s.card(w, r)
 		case !strings.HasPrefix(r.URL.Path, "/api/"):
 			http.Redirect(w, r, "/auth/login?"+url.Values{"next": {r.URL.RequestURI()}}.Encode(), http.StatusFound)
 		default:

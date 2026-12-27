@@ -5,5 +5,5 @@ import "embed"
 
 // FS holds the page, the notice template and the static assets.
 //
-//go:embed static notice.html
+//go:embed static notice.html card.html
 var FS embed.FS

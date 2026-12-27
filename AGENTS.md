@@ -49,3 +49,5 @@ minute of a video.
 - The palette is the RPCU homepage's. Check dark, light and mobile.
 - Pushing to `main` builds `zot.rpcu.io/public/party:<8-char SHA>`. Promotion to
   `public`, the production cluster, is manual. See hestia.
+- `card.go` answers chat apps that preview a link, without sign-in: never the
+  party's name or who is in it.
