@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -169,7 +168,6 @@ var errOver = errors.New("this party is over")
 
 // listen streams the party's states until ctx ends, and comes back by itself.
 func (c *Client) listen(ctx context.Context, party, device string, states chan<- room.State) error {
-	c.member = rand.Text()
 	q := url.Values{"member": {c.member}, "plays": {"1"}, "device": {device}}
 	for {
 		err := c.stream(ctx, "/api/parties/"+url.PathEscape(party)+"/events?"+q.Encode(), states)

@@ -218,6 +218,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.Join(member, p.Subject, p.Name, short(q.Get("device"), "Browser", 40), q.Get("plays") == "1")
+	if s.store.Party(id) != x { // it ended just now, before this connection was known
+		s.hub.end(id)
+	}
 	if s.films != nil {
 		c.send("films", s.view(s.films.Seats(id), p.Subject))
 	}

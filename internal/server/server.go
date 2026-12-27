@@ -363,5 +363,7 @@ func short(text, fallback string, limit int) string {
 
 // changed tells everyone in a party. It is called with the room locked.
 func (s *Server) changed(id string, st room.State) {
-	s.hub.each(id, func(c *stream) { c.send("state", st) })
+	if b, err := json.Marshal(st); err == nil {
+		s.hub.each(id, func(c *stream) { c.put("state", b) })
+	}
 }

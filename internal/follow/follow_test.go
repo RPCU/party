@@ -160,12 +160,21 @@ func TestFollow(t *testing.T) {
 	until("a pause in mpv reaches the party", func(s room.State) bool { return !s.Playing })
 	commands <- "seek 100"
 	until("back in place", func(s room.State) bool { return s.Position == 100 && s.Members[0].State == "ready" })
+	who := r.State().Members[0]
+	r.Leave(who.ID) // away too long: the server forgot that mpv is ready
+	r.Join(who.ID, who.User, who.Name, who.Device, true)
+	until("ready again", func(s room.State) bool { return len(s.Members) == 1 && s.Members[0].State == "ready" })
+	p.mu.Lock()
+	p.say(map[string]any{"event": "end-file", "reason": "eof"})
+	p.mu.Unlock()
+	commands <- "seek 50"
+	until("back after the end", func(s room.State) bool { return s.Position == 50 && s.Members[0].State == "ready" })
 	commands <- "leave"
 	if err := <-done; err != nil {
 		t.Error(err)
 	}
 	until("gone", func(s room.State) bool { return len(s.Members) == 0 })
-	if p.loads != 1 {
+	if p.loads != 2 {
 		t.Errorf("loaded %d times", p.loads)
 	}
 }

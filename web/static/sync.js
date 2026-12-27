@@ -120,7 +120,8 @@ export class Player {
     this.yt.stopVideo()
   }
 
-  update(s) {
+  // mine is what the server says of this player.
+  update(s, mine) {
     this.s = s
     if (!this.yt || !s?.media) return
     if (s.rev !== this.rev) {
@@ -133,6 +134,9 @@ export class Player {
       if (this.loading) this.prime(false)
       else this.halt()
     }
+    // The connection was cut for a while: the server forgot this player, which
+    // has nothing to load.
+    if (['loading', 'behind'].includes(mine) && !this.loading && ['ready', 'live'].includes(this.phase)) this.tell(true)
     this.schedule()
   }
 

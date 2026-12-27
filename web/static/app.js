@@ -202,6 +202,9 @@ class Party {
     addEventListener('pagehide', () => navigator.sendBeacon(`/api/parties/${this.id}/do`, new Blob([JSON.stringify({ do: 'leave', member: this.member })], { type: 'application/json' })))
     addEventListener('pageshow', e => { if (e.persisted) this.connect() })
     setInterval(() => this.time(), 250)
+    // The server speaks every 15 s. A line that died without a word, as after
+    // sleep or on another network, is never closed by the browser.
+    setInterval(() => { if (!this.over && Date.now() - this.heard > 40000) { this.note('net', 'warn', 'Connection lost. Coming back…'); this.connect() } }, 2000)
   }
 
   door() {
@@ -221,6 +224,8 @@ class Party {
     const es = this.events = new EventSource(`/api/parties/${this.id}/events?${q}`)
     es.addEventListener('state', e => { this.note('net'); this.update(JSON.parse(e.data)) })
     es.addEventListener('over', () => this.end())
+    this.heard = Date.now()
+    for (const kind of ['state', 'films', 'beat']) es.addEventListener(kind, () => { this.heard = Date.now() })
     es.addEventListener('films', e => { this.films = JSON.parse(e.data); this.remember(); this.draw() })
     es.onerror = async () => {
       if (this.over) return
@@ -384,10 +389,9 @@ class Party {
   }
 
   update(s) {
-    if (this.s && s.seq < this.s.seq && s.rev <= this.s.rev) { /* the server restarted: its word counts */ }
     this.s = s
     this.stage()
-    if (this.shown === 'video') this.player?.update(s)
+    if (this.shown === 'video') this.player?.update(s, s.members.find(x => x.id === this.member)?.state)
     this.draw()
   }
 
