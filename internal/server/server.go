@@ -86,6 +86,9 @@ func (s *Server) Run(ctx context.Context) {
 	if s.films != nil {
 		go s.films.Run(ctx, s.store.Parties)
 	}
+	if s.auth != nil {
+		go s.checkAccounts(ctx)
+	}
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	for {
@@ -143,6 +146,36 @@ func (s *Server) Handler() http.Handler {
 
 	// Refuses writes coming from another site, on top of the SameSite cookie.
 	return s.headers(http.NewCrossOriginProtection().Handler(mux))
+}
+
+// checkAccounts asks the sign-in provider now and then about everyone who is
+// signed in or has a linked program, until ctx ends.
+func (s *Server) checkAccounts(ctx context.Context) {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		for _, c := range s.store.Checks() {
+			next, err := s.auth.Refresh(ctx, c.Refresh)
+			switch {
+			case err == nil:
+				s.store.Confirm(c, next)
+			case errors.Is(err, auth.ErrBlocked):
+				s.log.Warn("audit", "action", "cut off", "user", c.Subject, "reason", err)
+				s.store.Block(c)
+			case errors.Is(err, auth.ErrSignInOver):
+				s.log.Info("can't check an account until its next sign-in", "user", c.Subject, "reason", err)
+				s.store.Forget(c)
+			case ctx.Err() == nil:
+				s.log.Warn("check an account", "error", err)
+			}
+			s.save() // the old refresh token is used up
+		}
+	}
 }
 
 func (s *Server) headers(next http.Handler) http.Handler {
@@ -265,7 +298,8 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if s.auth != nil {
-		s.auth.Logout(w)
+		s.auth.Logout(w, r)
+		s.save()
 	}
 	http.Redirect(w, r, "/auth/signed-out", http.StatusSeeOther)
 }

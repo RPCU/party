@@ -224,7 +224,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if s.films != nil {
 		c.send("films", s.view(s.films.Seats(id), p.Subject))
 	}
-	s.hub.serve(w, r, c)
+	s.hub.serve(w, r, c, func() bool { _, ok := s.who(r); return ok })
 	time.AfterFunc(comeback, func() {
 		if s.hub.drop(c) {
 			x.Leave(member)

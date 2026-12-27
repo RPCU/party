@@ -67,7 +67,7 @@ func newServer(cfg config.Config, log *slog.Logger) (*server.Server, *store.Stor
 	}
 	var a *auth.Auth
 	if !cfg.Demo {
-		if a, err = auth.New(cfg, log); err != nil {
+		if a, err = auth.New(cfg, log, st); err != nil {
 			return nil, nil, err
 		}
 	}

@@ -38,6 +38,11 @@ change of speed, a big one with a jump.
 | `PARTY_LISTEN_PORT`         | `8080`             |                                                                        |
 | `PARTY_DEMO`                | `false`            | Nothing saved, no sign-in: the cookie `demo` is your name.             |
 
+Signing out ends that browser's session on the server. Every hour the server asks
+the provider whether each account still works, and cuts off the browsers and
+linked programs of one that doesn't. This needs the refresh token grant; without
+it, or once the provider forgot the sign-in, people sign in again after 14 days.
+
 A proxy in front must not cut long answers: the page keeps one open.
 
 ## Jellyfin

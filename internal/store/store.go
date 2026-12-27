@@ -63,6 +63,9 @@ type link struct {
 type file struct {
 	Parties []room.Saved `json:"parties"`
 	Devices []Device     `json:"devices"`
+	// Accounts by subject, and signed-out sessions until they would have expired.
+	Accounts map[string]*account  `json:"accounts,omitempty"`
+	Ended    map[string]time.Time `json:"ended,omitempty"`
 }
 
 // Store is safe for concurrent use.
@@ -72,13 +75,17 @@ type Store struct {
 	rooms   map[string]*room.Room
 	devices []Device
 	links   map[string]*link // by code
+
+	accounts map[string]*account
+	ended    map[string]time.Time
+
 	written []byte
 	Changed func(id string, s room.State)
 }
 
 // Open reads the file, if there is one. An empty path keeps nothing.
 func Open(path string, changed func(string, room.State)) (*Store, error) {
-	s := &Store{path: path, rooms: map[string]*room.Room{}, links: map[string]*link{}, Changed: changed}
+	s := &Store{path: path, rooms: map[string]*room.Room{}, links: map[string]*link{}, accounts: map[string]*account{}, ended: map[string]time.Time{}, Changed: changed}
 	if path == "" {
 		return s, nil
 	}
@@ -97,6 +104,18 @@ func Open(path string, changed func(string, room.State)) (*Store, error) {
 		s.rooms[p.ID] = room.Restore(p, time.Now, s.tell(p.ID))
 	}
 	s.devices = f.Devices
+	if f.Accounts != nil {
+		s.accounts = f.Accounts
+	}
+	if f.Ended != nil {
+		s.ended = f.Ended
+	}
+	for _, d := range s.devices {
+		if s.accounts[d.Who.Subject] == nil { // linked before accounts were checked
+			now := time.Now()
+			s.accounts[d.Who.Subject] = &account{Confirmed: now, SignedIn: now}
+		}
+	}
 	return s, nil
 }
 
@@ -173,7 +192,8 @@ func (s *Store) Save() error {
 		return 1
 	})
 	s.devices = slices.DeleteFunc(s.devices, func(d Device) bool { return time.Since(d.Used) > tokenIdle })
-	f.Devices = s.devices
+	s.tidy()
+	f.Devices, f.Accounts, f.Ended = s.devices, s.accounts, s.ended
 	for code, l := range s.links {
 		if time.Now().After(l.until) {
 			delete(s.links, code)
@@ -264,6 +284,9 @@ func (s *Store) Claim(secret string) (string, error) {
 		delete(s.links, code)
 		token, now := "party_"+rand.Text()+rand.Text(), time.Now()
 		s.devices = append(s.devices, Device{ID: rand.Text()[:10], Hash: hash(token), Name: l.name, Who: *l.who, Made: now, Used: now})
+		if s.accounts[l.who.Subject] == nil { // demo mode: nobody signs in
+			s.accounts[l.who.Subject] = &account{Confirmed: now, SignedIn: now}
+		}
 		mine := 0
 		for i := len(s.devices) - 1; i >= 0; i-- { // the oldest of too many goes
 			if s.devices[i].Who.Subject == l.who.Subject {
@@ -277,13 +300,16 @@ func (s *Store) Claim(secret string) (string, error) {
 	return "", ErrNoLink
 }
 
-// Token returns whose token it is.
+// Token returns whose token it is, as long as that person's account works.
 func (s *Store) Token(token string) (Device, bool) {
 	h := hash(token)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.devices {
 		if s.devices[i].Hash == h {
+			if !s.accounts[s.devices[i].Who.Subject].works() {
+				break
+			}
 			if time.Since(s.devices[i].Used) > time.Hour {
 				s.devices[i].Used = time.Now()
 			}

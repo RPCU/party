@@ -37,10 +37,13 @@ const (
 
 // User is who is signed in.
 type User struct {
-	Subject  string    `json:"sub"`
-	Name     string    `json:"name"`
-	Username string    `json:"username"`
-	Expires  time.Time `json:"exp"`
+	Subject  string `json:"sub"`
+	Name     string `json:"name"`
+	Username string `json:"username"`
+	// ID and Started let a sign-out end this session, wherever its cookie went.
+	ID      string    `json:"id"`
+	Started time.Time `json:"iat"`
+	Expires time.Time `json:"exp"`
 }
 
 type login struct {
@@ -58,12 +61,31 @@ type provider struct {
 	UserInfo string `json:"userinfo_endpoint"`
 }
 
+// Sessions remembers who signed in and which sessions are over.
+type Sessions interface {
+	// SignedIn is told of each sign-in, with what Refresh needs, maybe empty.
+	SignedIn(subject, refresh string)
+	// Valid tells whether a session may still be used.
+	Valid(subject, session string, started time.Time) bool
+	// EndSession is told of a sign-out. The session would last until then.
+	EndSession(session string, until time.Time)
+}
+
+// Why Refresh got no answer that the account still works.
+var (
+	// ErrBlocked means the provider refuses the account.
+	ErrBlocked = errors.New("the account can't be used any more")
+	// ErrSignInOver means the provider forgot the sign-in: too old, or signed out there.
+	ErrSignInOver = errors.New("the sign-in at the provider is over")
+)
+
 // Auth is the OpenID Connect client.
 type Auth struct {
-	cfg  config.Config
-	log  *slog.Logger
-	aead cipher.AEAD
-	http *http.Client
+	sessions Sessions
+	cfg      config.Config
+	log      *slog.Logger
+	aead     cipher.AEAD
+	http     *http.Client
 
 	mu       sync.Mutex
 	provider *provider
@@ -71,7 +93,7 @@ type Auth struct {
 
 // New derives the cookie key from the client secret: rotating the secret signs
 // everyone out, and there is no second secret to manage.
-func New(cfg config.Config, log *slog.Logger) (*Auth, error) {
+func New(cfg config.Config, log *slog.Logger, sessions Sessions) (*Auth, error) {
 	key, err := hkdf.Key(sha256.New, []byte(cfg.ClientSecret), nil, "party session cookie", 32)
 	if err != nil {
 		return nil, err
@@ -84,7 +106,7 @@ func New(cfg config.Config, log *slog.Logger) (*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Auth{cfg: cfg, log: log, aead: aead, http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Auth{sessions: sessions, cfg: cfg, log: log, aead: aead, http: &http.Client{Timeout: 10 * time.Second}}, nil
 }
 
 func (a *Auth) seal(w http.ResponseWriter, name string, v any, ttl time.Duration) error {
@@ -121,14 +143,19 @@ func clearCookie(w http.ResponseWriter, name string) {
 // User returns the signed-in user, if any.
 func (a *Auth) User(r *http.Request) (User, bool) {
 	var u User
-	if !a.open(r, sessionCookie, &u) || time.Now().After(u.Expires) {
+	if !a.open(r, sessionCookie, &u) || time.Now().After(u.Expires) || u.ID == "" || !a.sessions.Valid(u.Subject, u.ID, u.Started) {
 		return User{}, false
 	}
 	return u, true
 }
 
-// Logout ends the session.
-func (a *Auth) Logout(w http.ResponseWriter) { clearCookie(w, sessionCookie) }
+// Logout ends the session, for every copy of its cookie.
+func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
+	clearCookie(w, sessionCookie)
+	if u, ok := a.User(r); ok {
+		a.sessions.EndSession(u.ID, u.Expires)
+	}
+}
 
 func (a *Auth) discover(ctx context.Context) (*provider, error) {
 	a.mu.Lock()
@@ -195,7 +222,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request, next string) error 
 		"response_type":         {"code"},
 		"client_id":             {a.cfg.ClientID},
 		"redirect_uri":          {a.redirectURI()},
-		"scope":                 {"openid profile email"},
+		"scope":                 {"openid profile email offline_access"},
 		"state":                 {l.State},
 		"nonce":                 {l.Nonce},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
@@ -251,17 +278,8 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) (string, error) 
 		"redirect_uri":  {a.redirectURI()},
 		"code_verifier": {l.Verifier},
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, p.Token, strings.NewReader(form.Encode()))
+	tok, err := a.token(r.Context(), p, form)
 	if err != nil {
-		return next, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetBasicAuth(url.QueryEscape(a.cfg.ClientID), url.QueryEscape(a.cfg.ClientSecret))
-	var tok struct {
-		ID     string `json:"id_token"`
-		Access string `json:"access_token"`
-	}
-	if err := a.json(req, &tok); err != nil {
 		return next, err
 	}
 	c, err := a.check(tok.ID, l.Nonce)
@@ -275,9 +293,102 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) (string, error) 
 	}
 	u := User{
 		Subject: c.Subject, Name: cmpOr(c.Name, c.Username, "Someone"), Username: c.Username,
-		Expires: time.Now().Add(sessionTTL),
+		ID: rand.Text(), Started: time.Now(), Expires: time.Now().Add(sessionTTL),
 	}
+	a.sessions.SignedIn(u.Subject, a.hide(tok.Refresh))
 	return next, a.seal(w, sessionCookie, u, sessionTTL)
+}
+
+type tokens struct {
+	ID      string `json:"id_token"`
+	Access  string `json:"access_token"`
+	Refresh string `json:"refresh_token"`
+}
+
+// refusal is the provider's own answer, as opposed to a failure to reach it.
+type refusal struct{ Code, Description string }
+
+func (e *refusal) Error() string {
+	return fmt.Sprintf("the provider refused: %.60q %.100q", e.Code, e.Description)
+}
+
+func (a *Auth) token(ctx context.Context, p *provider, form url.Values) (tokens, error) {
+	var tok tokens
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.Token, strings.NewReader(form.Encode()))
+	if err != nil {
+		return tok, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(url.QueryEscape(a.cfg.ClientID), url.QueryEscape(a.cfg.ClientSecret))
+	res, err := a.http.Do(req)
+	if err != nil {
+		return tok, err
+	}
+	defer res.Body.Close()
+	body := json.NewDecoder(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode == http.StatusOK {
+		return tok, body.Decode(&tok)
+	}
+	var e struct {
+		Code        string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	if res.StatusCode == http.StatusBadRequest && body.Decode(&e) == nil && e.Code != "" {
+		return tok, &refusal{e.Code, e.Description}
+	}
+	return tok, fmt.Errorf("%s answered %s", req.URL.Path, res.Status)
+}
+
+// refreshLabel keeps a stored refresh token from being read as a cookie.
+const refreshLabel = "refresh token"
+
+func (a *Auth) hide(token string) string {
+	if token == "" {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(a.aead.Seal(nil, nil, []byte(token), []byte(refreshLabel)))
+}
+
+// Refresh asks the provider whether the account behind a sign-in still works.
+// It returns what to use the next time: each refresh token works once.
+func (a *Auth) Refresh(ctx context.Context, hidden string) (string, error) {
+	b, err := base64.RawURLEncoding.DecodeString(hidden)
+	if err != nil {
+		return "", ErrSignInOver
+	}
+	old, err := a.aead.Open(nil, nil, b, []byte(refreshLabel))
+	if err != nil {
+		return "", ErrSignInOver // the client secret was changed
+	}
+	p, err := a.discover(ctx)
+	if err != nil {
+		return "", err
+	}
+	tok, err := a.token(ctx, p, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {string(old)}})
+	var no *refusal
+	switch {
+	case errors.As(err, &no):
+		return "", no.meaning()
+	case err != nil:
+		return "", err
+	case tok.Access == "":
+		return "", errors.New("the provider sent no token")
+	case tok.Refresh == "":
+		return hidden, nil // it may be used again
+	}
+	return a.hide(tok.Refresh), nil
+}
+
+// meaning tells a refused account from a sign-in that is merely over. Zitadel
+// answers both with invalid_request, and names the refresh token in the second.
+func (e *refusal) meaning() error {
+	switch {
+	case e.Code == "invalid_grant" || (e.Code == "invalid_request" && strings.Contains(strings.ToLower(e.Description), "refresh")):
+		return fmt.Errorf("%w: %w", ErrSignInOver, e)
+	case e.Code == "invalid_request":
+		return fmt.Errorf("%w: %w", ErrBlocked, e)
+	}
+	return e // this app's own registration is wrong: nobody's fault
 }
 
 func (a *Auth) userInfo(ctx context.Context, p *provider, token string, c *claims) error {
