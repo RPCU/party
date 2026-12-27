@@ -221,6 +221,7 @@ func (s *Server) browser(next http.HandlerFunc) http.HandlerFunc {
 
 type notice struct {
 	Title, Text, Button string
+	Next                string // where to go after the sign-in
 }
 
 func (s *Server) showNotice(w http.ResponseWriter, code int, n notice) {
@@ -236,9 +237,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	if err := s.auth.Login(w, r, r.URL.Query().Get("next")); err != nil {
+	next := r.URL.Query().Get("next")
+	if err := s.auth.Login(w, r, next); err != nil {
 		s.log.Warn("start sign-in", "error", err)
-		s.showNotice(w, http.StatusBadGateway, notice{"Sign-in is unavailable", "The RPCU login server did not answer. Try again in a minute.", "Try again"})
+		n := notice{"Sign-in is unavailable", "The RPCU login server did not answer. Try again in a minute.", "Try again", next}
+		s.showNotice(w, http.StatusBadGateway, n)
 	}
 }
 
@@ -248,9 +251,13 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next, err := s.auth.Callback(w, r)
+	if _, in := s.auth.User(r); err != nil && in { // the page of a finished sign-in was opened again
+		http.Redirect(w, r, next, http.StatusFound)
+		return
+	}
 	if err != nil {
 		s.log.Warn("sign-in failed", "reason", err)
-		s.showNotice(w, http.StatusBadRequest, notice{"Sign-in didn't finish", "It took too long or was started in another tab.", "Sign in again"})
+		s.showNotice(w, http.StatusBadRequest, notice{"Sign-in didn't finish", "It took too long or was started in another tab.", "Sign in again", next})
 		return
 	}
 	http.Redirect(w, r, next, http.StatusFound)
@@ -264,7 +271,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) signedOut(w http.ResponseWriter, _ *http.Request) {
-	s.showNotice(w, http.StatusOK, notice{"You're signed out", "See you at the next party.", "Sign in"})
+	s.showNotice(w, http.StatusOK, notice{"You're signed out", "See you at the next party.", "Sign in", ""})
 }
 
 func reply(w http.ResponseWriter, code int, v any) {

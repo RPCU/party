@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"html/template"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/RPCU/party/internal/media"
 	"github.com/RPCU/party/internal/room"
 	"github.com/RPCU/party/internal/store"
+	"github.com/RPCU/party/web"
 )
 
 type site struct {
@@ -213,4 +215,17 @@ func TestStartWithMore(t *testing.T) {
 		return x.Playing && x.Media != nil && x.Media.ID == "dQw4w9WgXcQ" && len(x.Queue) == 2 && x.Queue[0].ID == "aaaaaaaaaaa" &&
 			x.Queue[1].ID == "bbbbbbbbbbb"
 	})
+}
+
+func TestNoticeKeepsTheInvitation(t *testing.T) {
+	n, err := template.ParseFS(web.FS, "notice.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s := &Server{notice: n}
+	s.showNotice(w, 400, notice{Next: `/p/abc?x=1&y="><script>`})
+	if b := w.Body.String(); !strings.Contains(b, `href="/auth/login?next=%2fp%2fabc%3fx%3d1%26y%3d%22%3e%3cscript%3e"`) {
+		t.Fatal(b)
+	}
 }

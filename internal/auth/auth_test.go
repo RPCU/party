@@ -80,7 +80,7 @@ func signIn(t *testing.T, a *Auth, tamper func(q url.Values)) (*httptest.Respons
 	}
 	w := httptest.NewRecorder()
 	next, err := a.Callback(w, r)
-	if err == nil && next != "/p/abc" {
+	if next != "/p/abc" { // after an error too: the invite link isn't lost
 		t.Errorf("sent to %q", next)
 	}
 	return w, err

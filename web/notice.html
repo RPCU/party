@@ -13,7 +13,7 @@
       <img src="/static/app-icon.png" alt="" width="72" height="72">
       <h1>{{.Title}}</h1>
       <p>{{.Text}}</p>
-      <a class="btn primary" href="/auth/login">{{.Button}}</a>
+      <a class="btn primary" href="/auth/login{{with .Next}}?next={{.}}{{end}}">{{.Button}}</a>
     </main>
   </body>
 </html>
