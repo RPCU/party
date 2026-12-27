@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/RPCU/party/internal/jellyfin"
@@ -15,7 +16,10 @@ import (
 	"github.com/RPCU/party/internal/store"
 )
 
-const maxHosted = 20 // parties per person
+const (
+	maxHosted = 20 // parties per person
+	maxThen   = 50 // links queued at once
+)
 
 var (
 	memberID = regexp.MustCompile(`^[A-Za-z0-9-]{8,40}$`)
@@ -113,8 +117,10 @@ func (s *Server) film(ctx context.Context, p store.Person, id string) ([]room.Me
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		wanted
-		Name     string  `json:"name"`
-		Position float64 `json:"position"` // where the first media starts
+		Name     string   `json:"name"`
+		Position float64  `json:"position"` // where the first media starts
+		Play     bool     `json:"play"`     // without waiting for a click
+		Then     []string `json:"then"`     // YouTube links to queue after it
 	}
 	if !read(w, r, &in) {
 		return
@@ -148,8 +154,34 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 			_ = x.Seek(p.Subject, in.Position)
 		}
 	}
+	if in.Play {
+		x.Begin()
+	}
+	if len(in.Then) > 0 {
+		go s.queue(x, p, in.Then[:min(len(in.Then), maxThen)])
+	}
 	s.save()
 	reply(w, http.StatusOK, map[string]string{"id": id})
+}
+
+// queue adds many links, in their order. Those YouTube refuses are left out.
+func (s *Server) queue(x *room.Room, p store.Person, links []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	list, few := make([]room.Media, len(links)), make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for i, link := range links {
+		wg.Go(func() {
+			few <- struct{}{}
+			defer func() { <-few }()
+			if m, err := s.youtube.Lookup(ctx, link); err == nil {
+				list[i] = m
+			}
+		})
+	}
+	wg.Wait()
+	list = slices.DeleteFunc(list, func(m room.Media) bool { return m.ID == "" })
+	_, _ = x.Add(p.Subject, p.Name, list...)
 }
 
 func (s *Server) party(w http.ResponseWriter, r *http.Request) *room.Room {
