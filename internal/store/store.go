@@ -85,7 +85,14 @@ type Store struct {
 
 // Open reads the file, if there is one. An empty path keeps nothing.
 func Open(path string, changed func(string, room.State)) (*Store, error) {
-	s := &Store{path: path, rooms: map[string]*room.Room{}, links: map[string]*link{}, accounts: map[string]*account{}, ended: map[string]time.Time{}, Changed: changed}
+	s := &Store{
+		path:     path,
+		rooms:    map[string]*room.Room{},
+		links:    map[string]*link{},
+		accounts: map[string]*account{},
+		ended:    map[string]time.Time{},
+		Changed:  changed,
+	}
 	if path == "" {
 		return s, nil
 	}
