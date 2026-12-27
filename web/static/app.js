@@ -504,6 +504,7 @@ class Party {
   // The app chosen last time is chosen again.
   remember() {
     const mine = this.films?.mine, last = localStorage.getItem('screen')
+    if (last === '*') return localStorage.removeItem('screen') // of an older version
     if (!last || !mine || mine.want || mine.status !== 'none' || this.s?.media?.kind !== 'jellyfin' || this.asked === this.s.rev) return
     this.asked = this.s.rev
     this.act('screen', { screen: last })
@@ -524,7 +525,7 @@ class Party {
     const text = {
       none: mine.open.length ? 'Choose where you watch. The film opens there by itself.' : 'Open Jellyfin on your TV, phone or computer: it shows up here.',
       account: 'Sign in to Jellyfin once with your RPCU account, then come back here.',
-      waiting: mine.want === '*' ? 'Now open Jellyfin wherever you like: it joins by itself.' : `Open Jellyfin on ${mine.want}: it joins by itself.`,
+      waiting: `Open Jellyfin on ${mine.want}: it joins by itself.`,
       open: 'Joining…', joined: 'You are in. Play, pause and jump here or in your app, it is the same for everyone.',
       left: 'You left from your app. Choose it again to come back.',
       denied: "Your Jellyfin account can't see this film, so your app can't join.",
@@ -535,11 +536,12 @@ class Party {
     swap(this.ui.stage, h('div', { className: 'film' }, h('img', { src: m.art, alt: '' }), h('div', {},
       h('h2', {}, 'Where do you watch?'),
       h('p', { className: 'hint' }, text),
-      mine.status !== 'account' && h('div', { className: 'choices' },
-        open.map(d => button(d.name, `${d.name} (${d.app})`)),
-        mine.want && mine.want !== '*' && !names.has(mine.want) ? button(mine.want, mine.want) : null,
-        button('*', 'The next app I open')),
-      h('a', { href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin in a tab'))))
+      h('div', { className: 'choices' },
+        mine.status !== 'account' && [
+          open.map(d => button(d.name, `${d.name} (${d.app})`)),
+          mine.want && !names.has(mine.want) ? button(mine.want, mine.want) : null,
+        ].flat(),
+        h('a', { className: mine.status === 'account' ? 'btn primary' : 'btn', href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin in a tab')))))
   }
 
   draw() {

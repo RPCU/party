@@ -122,7 +122,7 @@ func TestEveryoneThenPlay(t *testing.T) {
 		t.Fatal("starts while someone still chooses")
 	}
 	b.set(func() { b.open["b"] = false })
-	s.Choose(context.Background(), "p", r, "b", "B", Any)
+	s.Choose(context.Background(), "p", r, "b", "B", "tv-b")
 	look("joined waiting")
 	b.set(func() { b.open["b"] = true }) // the TV is switched on
 	look("joined joined")
@@ -150,7 +150,7 @@ func TestEveryoneThenPlay(t *testing.T) {
 
 func TestStartWithoutWaiting(t *testing.T) {
 	b, s, r, look := setup(t)
-	s.Choose(context.Background(), "p", r, "a", "A", Any)
+	s.Choose(context.Background(), "p", r, "a", "A", "tv-a")
 	look("joined none")
 	if err := s.Control(context.Background(), "p", r, "resume", 0); err != nil {
 		t.Fatal(err)
@@ -163,8 +163,8 @@ func TestStartWithoutWaiting(t *testing.T) {
 
 func TestComingAndGoing(t *testing.T) {
 	b, s, r, look := setup(t)
-	s.Choose(context.Background(), "p", r, "a", "A", Any)
-	s.Choose(context.Background(), "p", r, "b", "B", Any)
+	s.Choose(context.Background(), "p", r, "a", "A", "tv-a")
+	s.Choose(context.Background(), "p", r, "b", "B", "tv-b")
 	look("joined joined")
 	// The app closes, then opens again: it comes back by itself.
 	b.set(func() { b.open["b"], b.in = false, []string{"a"} })
@@ -188,8 +188,8 @@ func TestTheEnd(t *testing.T) {
 	if _, err := r.Add("a", "A", room.Media{Kind: "jellyfin", ID: "second", Length: 60}); err != nil {
 		t.Fatal(err)
 	}
-	s.Choose(context.Background(), "p", r, "a", "A", Any)
-	s.Choose(context.Background(), "p", r, "b", "B", Any)
+	s.Choose(context.Background(), "p", r, "a", "A", "tv-a")
+	s.Choose(context.Background(), "p", r, "b", "B", "tv-b")
 	look("joined joined")
 	b.set(func() { b.state = "Playing" })
 	r.Sync(r.State().Rev, true, true, 5990)
@@ -216,8 +216,8 @@ func TestTheEnd(t *testing.T) {
 func TestDeniedAndUnknown(t *testing.T) {
 	b, s, r, look := setup(t)
 	b.set(func() { b.denied["b"] = true })
-	s.Choose(context.Background(), "p", r, "a", "A", Any)
-	s.Choose(context.Background(), "p", r, "b", "B", Any)
+	s.Choose(context.Background(), "p", r, "a", "A", "tv-a")
+	s.Choose(context.Background(), "p", r, "b", "B", "tv-b")
 	r.Join("m-c", "stranger", "C", "", true)
 	for range 4 {
 		s.Tick(context.Background(), map[string]*room.Room{"p": r})
@@ -268,8 +268,8 @@ func TestWhoCantSeeTheFilmDoesNotStopTheOthers(t *testing.T) {
 	if _, err := r.Add("b", "B", room.Media{Kind: "jellyfin", ID: "g", Length: 6000}); err != nil {
 		t.Fatal(err)
 	}
-	s.Choose(t.Context(), "p", r, "a", "A", Any)
-	s.Choose(t.Context(), "p", r, "b", "B", Any)
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	s.Choose(t.Context(), "p", r, "b", "B", "tv-b")
 	look("joined joined")
 	b.set(func() { b.log = nil })
 	if err := r.Next("b", r.State().Rev, false); err != nil {
@@ -287,10 +287,10 @@ func TestWhoCantSeeTheFilmDoesNotStopTheOthers(t *testing.T) {
 
 func TestAnAppIsInOnePartyOnly(t *testing.T) {
 	b, s, r, look := setup(t)
-	s.Choose(t.Context(), "p", r, "a", "A", Any)
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
 	look("joined none")
 	other := room.New("q", "Q", "a", time.Now, func(room.State) {})
-	s.Choose(t.Context(), "q", other, "a", "A", Any)
+	s.Choose(t.Context(), "q", other, "a", "A", "tv-a")
 	b.set(func() { b.log, b.in = nil, nil }) // Jellyfin moves it to the other group
 	look("left none")
 	if b.did("join a") || b.groups != 1 {
@@ -300,8 +300,8 @@ func TestAnAppIsInOnePartyOnly(t *testing.T) {
 
 func TestPatienceForEveryWait(t *testing.T) {
 	b, s, r, look := setup(t)
-	s.Choose(t.Context(), "p", r, "a", "A", Any)
-	s.Choose(t.Context(), "p", r, "b", "B", Any)
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	s.Choose(t.Context(), "p", r, "b", "B", "tv-b")
 	look("joined joined")
 	b.set(func() { b.state = "Playing" })
 	look("joined joined")
@@ -316,7 +316,7 @@ func TestPatienceForEveryWait(t *testing.T) {
 
 func TestTheFirstLoadGetsItsTime(t *testing.T) {
 	b, s, r, look := setup(t)
-	s.Choose(t.Context(), "p", r, "a", "A", Any)
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
 	look("joined none")
 	if err := s.Control(t.Context(), "p", r, "resume", 0); err != nil { // without waiting for b
 		t.Fatal(err)

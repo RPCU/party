@@ -19,15 +19,13 @@ const (
 	eager = 4 * time.Second
 	// An app that leaves this soon after a new film began didn't mean it.
 	settling = 10 * time.Second
-	// Any takes the first app someone opens.
-	Any = "*"
 )
 
 // Seat is a person and the app they watch in.
 type Seat struct {
 	User string `json:"user"`
 	Name string `json:"name"`
-	// Want is a device's name, Any, or nothing.
+	// Want is a device's name, or nothing.
 	Want string `json:"-"`
 	// Device is the app in use.
 	Device string `json:"device"`
@@ -175,7 +173,7 @@ func (s *Supervisor) Seats(id string) []Seat {
 	return t.list()
 }
 
-// Choose sets the app someone watches in: a device's name, Any, or nothing.
+// Choose sets the app someone watches in: a device's name, or nothing.
 func (s *Supervisor) Choose(ctx context.Context, id string, r *room.Room, user, name, want string) {
 	t := s.table(id, r)
 	t.mu.Lock()
@@ -306,7 +304,7 @@ func (s *Supervisor) look(ctx context.Context, t *table, film string) {
 			}
 			var pick *Device
 			for i, d := range devices {
-				if d.ID == x.session || (pick == nil && (x.Want == Any || d.Name == x.Want)) {
+				if d.ID == x.session || (pick == nil && d.Name == x.Want) {
 					pick = &devices[i]
 				}
 			}
