@@ -125,6 +125,40 @@ func (c *Client) Devices(ctx context.Context, account string) ([]Device, error) 
 	return d, err
 }
 
+// Watched is what an app plays.
+type Watched struct {
+	Device
+	Item Found
+	At   float64 // seconds
+}
+
+// Watching lists the films and episodes that someone's open apps play.
+func (c *Client) Watching(ctx context.Context, account string) ([]Watched, error) {
+	devices, err := c.Devices(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	out := []Watched{}
+	for _, d := range devices {
+		if d.Playing == "" {
+			continue
+		}
+		f, err := c.Item(ctx, account, d.Playing)
+		if errors.Is(err, ErrNone) {
+			continue // music, or a trailer
+		}
+		if err != nil {
+			return nil, err
+		}
+		w := Watched{Device: d, Item: f}
+		if d.Position != nil {
+			w.At = float64(*d.Position) / ticks
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
 // Search finds films and series someone may watch.
 func (c *Client) Search(ctx context.Context, account, text string) ([]Found, error) {
 	var f []Found

@@ -157,6 +157,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/parties/{id}/do", s.private(s.do))
 	mux.HandleFunc("DELETE /api/parties/{id}", s.private(s.end))
 	mux.HandleFunc("GET /api/films", s.private(s.search))
+	mux.HandleFunc("GET /api/watching", s.private(s.watching))
 
 	// A program asks for a code, its owner approves it here, the program gets a token.
 	mux.HandleFunc("POST /api/link", s.newLink)

@@ -30,6 +30,7 @@ var (
 	ErrNothing    = errors.New("nothing is playing")
 	ErrFull       = errors.New("the queue is full")
 	ErrUnknown    = errors.New("not in this party")
+	ErrBusy       = errors.New("something else plays already")
 )
 
 // Media is something to play.
@@ -491,6 +492,29 @@ func (r *Room) Start(user string, m Media) error {
 		return err
 	}
 	r.load(&m)
+	return nil
+}
+
+// Take goes on with what someone watches alone, from where they are.
+func (r *Room) Take(user string, m Media, position float64, playing bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.may(user); err != nil {
+		return err
+	}
+	if r.s.Media != nil {
+		return ErrBusy
+	}
+	if !(position >= 0 && position <= maxLength) {
+		position = 0
+	}
+	if m.Length > 0 {
+		position = min(position, m.Length)
+	}
+	r.s.Media, r.s.Position, r.s.At = &m, position, r.now().UnixMilli()
+	r.s.Playing, r.s.Running = playing, false
+	r.reload()
+	r.settle()
 	return nil
 }
 

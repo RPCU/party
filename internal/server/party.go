@@ -323,6 +323,12 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		err = x.Rename(p.Subject, short(in.Name, p.Name+"'s party", 60))
 	case "share":
 		err = x.Share(p.Subject, in.On)
+	case "take":
+		if s.films == nil {
+			fail(w, http.StatusNotFound, "Jellyfin isn't connected.")
+			return
+		}
+		err = s.take(r.Context(), id, x, p, in.Screen)
 	case "screen":
 		if s.films != nil {
 			s.films.Choose(r.Context(), id, x, p.Subject, p.Name, short(in.Screen, "", 80))
@@ -340,6 +346,10 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "The queue is full.")
 	case errors.Is(err, room.ErrNothing):
 		fail(w, http.StatusConflict, "Nothing is playing.")
+	case errors.Is(err, room.ErrBusy):
+		fail(w, http.StatusConflict, "The party plays something already.")
+	case errors.Is(err, jellyfin.ErrNone):
+		fail(w, http.StatusConflict, "That app doesn't play anything any more.")
 	case errors.Is(err, room.ErrUnknown):
 		fail(w, http.StatusConflict, "Not connected to the party any more.")
 	default:

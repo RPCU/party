@@ -203,3 +203,8 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
   .stage:not(.full) .now .txt { flex-basis: calc(100% - 60px); }
   .stage:not(.full) .now > .stop { margin-left: auto; }
 }
+
+.watching { margin: 0 0 14px; }
+.watching .row { border-color: color-mix(in srgb, var(--primary) 45%, var(--line)); }
+.watching .btn { flex: none; }
+@media (max-width: 480px) { .watching .row { flex-wrap: wrap; } .watching .btn { width: 100%; } }

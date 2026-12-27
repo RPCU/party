@@ -158,6 +158,27 @@ function finder(label, pick) {
   }, input, button), found)
 }
 
+// watching offers to go on with what your own Jellyfin apps play now.
+function watching(label, pick) {
+  const box = h('div', { className: 'watching list', hidden: true })
+  let known = ''
+  const look = async () => {
+    if (!me.jellyfin || document.hidden) return
+    const { watching: apps } = await api('GET', '/api/watching').catch(() => ({ watching: [] }))
+    const key = JSON.stringify(apps.map(a => [a.screen, a.media.id]))
+    box.hidden = !apps.length
+    if (key === known) return
+    known = key
+    swap(box, ...apps.map(a => h('div', { className: 'row' }, art(a.media),
+      h('span', { className: 'txt' }, h('b', { title: a.media.title }, a.media.title), h('small', {}, `You're watching this on ${a.screen}`)),
+      h('button', {
+        className: 'btn primary', type: 'button', 'aria-label': `${label}: ${a.media.title}`,
+        onclick: attempt(async e => { const b = e.currentTarget; b.disabled = true; try { await pick(a) } finally { b.disabled = false } }),
+      }, label))))
+  }
+  return { box, look }
+}
+
 // ---------------------------------------------------------------- home
 
 function home() {
@@ -170,6 +191,10 @@ function home() {
     sessionStorage.setItem('joined', r.id)
     location.assign(`/p/${r.id}`)
   }
+  const mine = watching('Continue in a party', a => { sessionStorage.setItem('take', a.screen); return open({}) })
+  mine.look()
+  clearInterval(home.timer)
+  home.timer = setInterval(mine.look, 10000)
   main.replaceChildren(
     h('section', { className: 'start' },
       h('h1', {}, 'Watch or listen together'),
@@ -178,6 +203,7 @@ function home() {
         : 'Paste a YouTube link, then send the invite link to your friends. Everyone hears and sees the same thing at the same time.'),
       h('div', { className: 'options' }, h('label', { className: 'named' }, 'Name', name),
         me.discord && h('label', { className: 'check' }, tell, 'Tell everyone on Discord')),
+      mine.box,
       finder('Start a party', open),
       h('p', { className: 'hint' }, 'You can also start without anything and choose together.')),
     ...(me.parties.length ? [h('h2', { className: 'section' }, 'Your parties')] : []),
@@ -291,6 +317,12 @@ class Party {
     const { found, added } = await this.send('add', what)
     if (found > 1) toast(added < found ? `The queue is full: ${added} of ${found} episodes added.` : `${added} episodes added.`)
   }
+  // take goes on here with what one of your apps plays: the app comes along.
+  async take(screen) {
+    localStorage.setItem('screen', screen)
+    await this.send('take', { screen })
+    toast('Your app loads again and goes on from the same place.')
+  }
   act(what, more) { return attempt(() => this.send(what, more))() }
   // Reports have to arrive: the others wait for them.
   async report(rev, ready, length) {
@@ -321,6 +353,7 @@ class Party {
       end: h('button', { className: 'btn quiet', type: 'button', hidden: true, onclick: attempt(async () => { if (await endParty(this.id, this.s.name)) location.assign('/') }) }, 'End party'),
       clear: h('button', { className: 'btn quiet', type: 'button', hidden: true, onclick: () => this.act('clear') }, 'Clear'),
       resume: h('button', { className: 'btn primary', type: 'button', hidden: true, onclick: () => this.act('next', { rev: this.s.rev }) }, 'Play what is up next'),
+      mine: watching('Continue here', a => this.take(a.screen)),
       people: h('div', { className: 'list' }), queue: h('div', { className: 'list' }),
       shared: h('input', { type: 'checkbox', onchange: e => this.act('share', { on: e.target.checked }) }),
       here: h('input', { type: 'checkbox', checked: this.here, onchange: e => this.playHere(e.target.checked) }),
@@ -333,7 +366,7 @@ class Party {
     main.replaceChildren(h('div', { className: 'party' },
       h('div', { className: 'party-head' }, h('div', { className: 'name' }, u.title, u.rename), h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link'),
         h('button', { className: 'btn quiet', type: 'button', onclick: () => this.leave() }, 'Leave'), u.end),
-      h('div', {}, u.notes, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
+      h('div', {}, u.notes, u.mine.box, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
       h('div', { className: 'side' },
         h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.hereRow)),
         h('section', {}, h('h2', {}, 'Up next', u.clear), u.queue))))
@@ -349,6 +382,14 @@ class Party {
       else this.wake()
     })
     if (this.here) this.open()
+    setInterval(() => this.mine(), 8000)
+  }
+
+  // Only a party that plays nothing can go on with yours.
+  mine() {
+    const { s, ui: { mine } } = this
+    if (this.over || !s || s.media || !(s.shared || s.host === me.id)) mine.box.hidden = true
+    else mine.look()
   }
 
   // full fills the screen with the video and the few controls YouTube's
@@ -428,7 +469,14 @@ class Party {
   }
 
   update(s) {
+    const first = !this.s, before = this.s?.media
     this.s = s
+    if (first || !before !== !s.media) {
+      const screen = first && sessionStorage.getItem('take')
+      sessionStorage.removeItem('take')
+      if (screen && !s.media) attempt(() => this.take(screen))()
+      else this.mine()
+    }
     this.stage()
     if (this.shown === 'video') this.player?.update(s, s.members.find(x => x.id === this.member)?.state)
     this.draw()
@@ -544,7 +592,7 @@ class Party {
     if (key === this.queueKey) return
     this.queueKey = key
     swap(u.queue, ...s.queue.map(e => h('div', { className: 'row' }, art(e),
-      h('span', { className: 'txt' }, h('b', { title: e.title }, e.title), h('small', {}, e.auto ? 'Next episode, added by itself' : `Added by ${e.addedBy}`)),
+      h('span', { className: 'txt' }, h('b', { title: e.title }, e.title), h('small', {}, e.auto ? 'Next episode' : `Added by ${e.addedBy}`)),
       h('button', { className: 'icon-btn vote', type: 'button', title: 'Vote', 'aria-label': `Vote for ${e.title}`, 'aria-pressed': e.votes?.includes(me.id) ? 'true' : 'false', onclick: () => this.act('vote', { key: e.key }) }, icon('up'), String(e.votes?.length ?? 0)),
       mayControl && h('button', { className: 'icon-btn delete', type: 'button', title: 'Remove', 'aria-label': `Remove ${e.title}`, onclick: () => this.act('remove', { key: e.key }) }, icon('x')))))
     if (!s.queue.length) u.queue.replaceChildren(h('p', { className: 'hint' }, 'Add more below the player. The most wanted plays first.'))
