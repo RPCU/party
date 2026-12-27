@@ -617,6 +617,18 @@ func (r *Room) Stop(user string) error {
 	return nil
 }
 
+// Rename gives the party another name.
+func (r *Room) Rename(user, name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if user != r.s.Host {
+		return ErrNotAllowed
+	}
+	r.s.Name = name
+	r.settle()
+	return nil
+}
+
 // Share lets everyone control the party, or the host alone.
 func (r *Room) Share(user string, on bool) error {
 	r.mu.Lock()

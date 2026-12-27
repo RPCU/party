@@ -20,6 +20,7 @@ import (
 
 	"github.com/RPCU/party/internal/auth"
 	"github.com/RPCU/party/internal/config"
+	"github.com/RPCU/party/internal/discord"
 	"github.com/RPCU/party/internal/jellyfin"
 	"github.com/RPCU/party/internal/media"
 	"github.com/RPCU/party/internal/room"
@@ -35,10 +36,16 @@ type Server struct {
 	auth    *auth.Auth // nil in demo mode
 	youtube *media.YouTube
 	films   *jellyfin.Supervisor // nil without Jellyfin
+	discord poster               // nil without a webhook
+	posted  posted
 	hub     *hub
 	assets  map[string]asset
 	notice  *template.Template
 	csp     string
+}
+
+type poster interface {
+	Started(ctx context.Context, p discord.Party) error
 }
 
 type asset struct {
@@ -57,6 +64,14 @@ func New(cfg config.Config, log *slog.Logger, st *store.Store, a *auth.Auth, y *
 	st.Changed = s.changed
 	if c := jellyfin.NewClient(cfg.JellyfinURL, cfg.JellyfinKey); c != nil {
 		s.films = &jellyfin.Supervisor{Client: c, Issuer: cfg.Issuer, Log: log, Changed: s.seats}
+	}
+	if cfg.Discord != "" {
+		// Parties work without it: a wrong address must not stop them.
+		if d, err := discord.New(cfg.Discord); err != nil {
+			log.Warn("Discord is off", "error", err)
+		} else {
+			s.discord = d
+		}
 	}
 	err := fs.WalkDir(web.FS, "static", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

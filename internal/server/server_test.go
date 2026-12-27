@@ -3,7 +3,9 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"log/slog"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/RPCU/party/internal/config"
+	"github.com/RPCU/party/internal/discord"
 	"github.com/RPCU/party/internal/media"
 	"github.com/RPCU/party/internal/room"
 	"github.com/RPCU/party/internal/store"
@@ -25,7 +28,7 @@ type site struct {
 	url string
 }
 
-func demo(t *testing.T) site {
+func demo(t *testing.T, more ...func(*Server)) site {
 	t.Helper()
 	yt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{"title":"Song","author_name":"Band"}`)
@@ -38,6 +41,9 @@ func demo(t *testing.T) site {
 	s, err := New(config.Config{Demo: true}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, nil, &media.YouTube{Base: yt.URL, HTTP: yt.Client()})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range more {
+		f(s)
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
@@ -228,4 +234,77 @@ func TestNoticeKeepsTheInvitation(t *testing.T) {
 	if b := w.Body.String(); !strings.Contains(b, `href="/auth/login?next=%2fp%2fabc%3fx%3d1%26y%3d%22%3e%3cscript%3e"`) {
 		t.Fatal(b)
 	}
+}
+
+type channel struct {
+	posts []discord.Party
+	err   error
+}
+
+func (c *channel) Started(_ context.Context, p discord.Party) error {
+	c.posts = append(c.posts, p)
+	return c.err
+}
+
+func TestTellsDiscordOnlyWhenAsked(t *testing.T) {
+	c := &channel{}
+	s := demo(t, func(s *Server) { s.discord, s.cfg.PublicURL = c, "https://party.test" })
+	if _, r := s.call("ann", "GET", "/api/me", nil); r["discord"] != true {
+		t.Fatal(r)
+	}
+	start := func(who string, more map[string]any) map[string]any {
+		more["link"], more["name"] = "https://youtu.be/dQw4w9WgXcQ", " Film  night "
+		code, r := s.call(who, "POST", "/api/parties", more)
+		if code != http.StatusOK {
+			t.Fatal(code, r)
+		}
+		return r
+	}
+	if r := start("ann", map[string]any{}); r["announced"] != nil || len(c.posts) != 0 {
+		t.Fatalf("told without asking: %v", r)
+	}
+	r := start("ann", map[string]any{"announce": true})
+	if r["announced"] != true || len(c.posts) != 1 {
+		t.Fatalf("%v %v", r, c.posts)
+	}
+	if p := c.posts[0]; p.Name != "Film night" || p.Host != "ann" || p.Title != "Song" || p.URL != "https://party.test/p/"+r["id"].(string) {
+		t.Fatalf("%+v", p)
+	}
+	if r := start("ann", map[string]any{"announce": true}); r["announced"] != false || len(c.posts) != 1 {
+		t.Fatalf("two messages in a row: %v", r)
+	}
+	c.err = errors.New("down")
+	if r := start("bob", map[string]any{"announce": true}); r["announced"] != false || r["id"] == nil {
+		t.Fatalf("Discord is down, the party must start anyway: %v", r)
+	}
+}
+
+func TestNoDiscord(t *testing.T) {
+	s := demo(t)
+	if _, r := s.call("ann", "GET", "/api/me", nil); r["discord"] != false {
+		t.Fatal(r)
+	}
+	if code, r := s.call("ann", "POST", "/api/parties", map[string]any{"announce": true}); code != http.StatusOK || r["announced"] != false {
+		t.Fatal(code, r)
+	}
+}
+
+func TestRename(t *testing.T) {
+	s := demo(t)
+	_, r := s.call("ann", "POST", "/api/parties", map[string]string{})
+	id := r["id"].(string)
+	ann, _ := s.join("ann", id, "member-ann")
+	s.join("bob", id, "member-bob")
+	ann("both", func(st room.State) bool { return len(st.Members) == 2 && st.Name == "ann's party" })
+	do := func(who, name string) int {
+		code, _ := s.call(who, "POST", "/api/parties/"+id+"/do", map[string]any{"do": "rename", "member": "member-" + who, "name": name})
+		return code
+	}
+	if code := do("bob", "Mine now"); code != http.StatusForbidden {
+		t.Fatalf("a guest renames it: %d", code)
+	}
+	do("ann", "Friday films")
+	ann("the new name", func(st room.State) bool { return st.Name == "Friday films" })
+	do("ann", "  ")
+	ann("the usual name", func(st room.State) bool { return st.Name == "ann's party" })
 }

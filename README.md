@@ -10,6 +10,7 @@ Watch or listen together, each in the app they like.
 - An invite link is all friends need. Whoever comes late catches up without
   stopping the others; whoever loads slowly is waited for, but not for ever.
 - A queue with votes, and a party everyone controls or the host alone.
+- A tickbox at the start posts the invite link in a Discord channel.
 - mpv can follow a party too, and so can any [program](#programs).
 
 One static Go binary, standard library only, and one JSON file for the data.
@@ -34,6 +35,7 @@ change of speed, a big one with a jump.
 | `PARTY_JELLYFIN_URL`        |                    | Jellyfin, as the server reaches it. Empty: YouTube only.               |
 | `PARTY_JELLYFIN_PUBLIC_URL` | the one above      | Jellyfin, as people reach it.                                          |
 | `PARTY_JELLYFIN_API_KEY`    |                    | The bridge's key, see below.                                           |
+| `PARTY_DISCORD_WEBHOOK`     |                    | Channel for new parties, when their host asks. Empty: no tickbox.      |
 | `PARTY_DATA_FILE`           | `/data/party.json` |                                                                        |
 | `PARTY_LISTEN_PORT`         | `8080`             |                                                                        |
 | `PARTY_DEMO`                | `false`            | Nothing saved, no sign-in: the cookie `demo` is your name.             |
@@ -85,7 +87,7 @@ A desktop program follows a party like a page does.
 2. `POST /api/link/claim` `{"secret":"…"}` answers 202 until then, and then once a
    `token`. Send it as `Authorization: Bearer …` from now on.
 3. `GET /api/me` lists the person's parties; `POST /api/parties` starts one
-   (`link`, `position`, `play`, `then`) and `DELETE /api/parties/{id}` ends it, for its host.
+   (`name`, `link`, `position`, `play`, `then`, `announce`) and `DELETE /api/parties/{id}` ends it, for its host.
 4. `GET /api/parties/{id}/events?member=<random id>&device=<name>&plays=1` streams
    `state` events. `position` (s) is where the media is at `at` (ms, server time,
    `GET /api/time`), and time goes on while `running`.

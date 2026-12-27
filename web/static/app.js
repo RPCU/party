@@ -17,7 +17,7 @@ function h(tag, props = {}, ...children) {
 
 const paths = {
   play: 'M7 4.5v15l12-7.5z', pause: 'M8 5v14M16 5v14', stop: 'M6 6h12v12H6z', next: 'M5 5l10 7-10 7zM19 5v14', up: 'M12 19V6M6 12l6-6 6 6',
-  x: 'M6 6l12 12M18 6L6 18', sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M6 6L4.5 4.5M19.5 19.5L18 18M18 6l1.5-1.5M4.5 19.5L6 18M12 8a4 4 0 100 8 4 4 0 000-8z',
+  x: 'M6 6l12 12M18 6L6 18', pen: 'M4 20l1-4L16.5 4.5a2.1 2.1 0 013 3L8 19z', sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M6 6L4.5 4.5M19.5 19.5L18 18M18 6l1.5-1.5M4.5 19.5L6 18M12 8a4 4 0 100 8 4 4 0 000-8z',
   moon: 'M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', small: 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5', sound: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9a4.5 4.5 0 010 6', link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1-1',
 }
 function icon(name) {
@@ -84,6 +84,19 @@ function sure(title, text, yes) {
     box.showModal()
   })
 }
+// rename asks for a name; null when nothing should change.
+function askName(now) {
+  return new Promise(ok => {
+    const input = h('input', { type: 'text', className: 'field', maxLength: 60, value: now, 'aria-label': 'Name of the party', autocomplete: 'off' })
+    const box = h('dialog', { className: 'door', onclose: () => { box.remove(); ok(box.returnValue === 'yes' ? input.value : null) } },
+      h('form', { onsubmit: e => { e.preventDefault(); box.close('yes') } }, h('h2', {}, 'Rename the party'), input,
+        h('button', { className: 'btn primary', type: 'submit' }, 'Save'),
+        h('button', { className: 'btn quiet', type: 'button', onclick: () => box.close() }, 'Cancel')))
+    document.body.append(box)
+    box.showModal()
+    input.select()
+  })
+}
 async function endParty(id, name) {
   if (!await sure(`End “${name}”?`, 'It stops for everyone, and its queue and invite link are gone.', 'End the party')) return false
   me = await api('DELETE', `/api/parties/${id}`)
@@ -148,8 +161,12 @@ function finder(label, pick) {
 // ---------------------------------------------------------------- home
 
 function home() {
+  const name = h('input', { type: 'text', className: 'field', maxLength: 60, placeholder: `${me.name}'s party`, 'aria-label': 'Name of the party (optional)', autocomplete: 'off' })
+  const tell = h('input', { type: 'checkbox', checked: localStorage.getItem('discord') === 'yes', onchange: e => localStorage.setItem('discord', e.target.checked ? 'yes' : 'no') })
   const open = async what => {
-    const r = await api('POST', '/api/parties', what.link === '' ? {} : what)
+    const announce = me.discord && tell.checked
+    const r = await api('POST', '/api/parties', { ...(what.link === '' ? {} : what), name: name.value, announce })
+    if (announce) sessionStorage.setItem('announced', r.announced ? 'yes' : 'no')
     sessionStorage.setItem('joined', r.id)
     location.assign(`/p/${r.id}`)
   }
@@ -159,6 +176,8 @@ function home() {
       h('p', {}, me.jellyfin
         ? 'Paste a YouTube link or search Jellyfin, then send the invite link to your friends. Everyone sees the same picture at the same time, each in the app they like.'
         : 'Paste a YouTube link, then send the invite link to your friends. Everyone hears and sees the same thing at the same time.'),
+      h('div', { className: 'options' }, h('label', { className: 'named' }, 'Name', name),
+        me.discord && h('label', { className: 'check' }, tell, 'Tell everyone on Discord')),
       finder('Start a party', open),
       h('p', { className: 'hint' }, 'You can also start without anything and choose together.')),
     ...(me.parties.length ? [h('h2', { className: 'section' }, 'Your parties')] : []),
@@ -295,6 +314,10 @@ class Party {
         oninput: e => { this.seekHeld = true; u.at.textContent = clip(e.target.value); u.seek.setAttribute('aria-valuetext', clip(e.target.value)) },
         onchange: e => { this.seekHeld = false; this.act('seek', { position: Number(e.target.value) }) },
       }),
+      rename: h('button', {
+        className: 'icon-btn', type: 'button', hidden: true, title: 'Rename the party', 'aria-label': 'Rename the party',
+        onclick: async () => { const name = await askName(this.s.name); if (name !== null) this.act('rename', { name }) },
+      }, icon('pen')),
       end: h('button', { className: 'btn quiet', type: 'button', hidden: true, onclick: attempt(async () => { if (await endParty(this.id, this.s.name)) location.assign('/') }) }, 'End party'),
       clear: h('button', { className: 'btn quiet', type: 'button', hidden: true, onclick: () => this.act('clear') }, 'Clear'),
       resume: h('button', { className: 'btn primary', type: 'button', hidden: true, onclick: () => this.act('next', { rev: this.s.rev }) }, 'Play what is up next'),
@@ -308,12 +331,15 @@ class Party {
     u.shareRow = h('label', { className: 'check' }, u.shared, 'Everyone can control')
     u.hereRow = h('label', { className: 'check' }, u.here, 'Play on this device')
     main.replaceChildren(h('div', { className: 'party' },
-      h('div', { className: 'party-head' }, u.title, h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link'),
+      h('div', { className: 'party-head' }, h('div', { className: 'name' }, u.title, u.rename), h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link'),
         h('button', { className: 'btn quiet', type: 'button', onclick: () => this.leave() }, 'Leave'), u.end),
       h('div', {}, u.notes, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
       h('div', { className: 'side' },
         h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.hereRow)),
         h('section', {}, h('h2', {}, 'Up next', u.clear), u.queue))))
+    const told = sessionStorage.getItem('announced')
+    sessionStorage.removeItem('announced')
+    if (told) toast(told === 'yes' ? 'The invite link is on Discord.' : "The invite couldn't be posted on Discord. Copy the link instead.", told !== 'yes')
     this.full(false)
     document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && this.real) this.full(false) })
     addEventListener('keydown', e => {
@@ -476,7 +502,7 @@ class Party {
     document.title = m ? `${m.title} · RPCU Party` : `${s.name} · RPCU Party`
     u.title.textContent = s.name
     u.bar.hidden = !m
-    u.end.hidden = s.host !== me.id
+    u.end.hidden = u.rename.hidden = s.host !== me.id
     u.clear.hidden = s.queue.length < 2 || !mayControl
     u.resume.hidden = !s.queue.length || !mayControl
     if (film) { this.film(); this.remember() }

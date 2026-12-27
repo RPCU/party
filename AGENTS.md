@@ -28,7 +28,8 @@ minute of a video.
 - `room.changed` runs with the room locked: it must not block nor call the room.
 - A player only speaks for itself: `hub.owns` checks the member's owner.
 - The party's id is the invitation. Never send it to YouTube (`Referrer-Policy`)
-  or write it to a log above Info.
+  or write it to a log above Info. Discord only gets it when the host ticks the box.
+- The Discord webhook is a secret: never in an error, a log or the page.
 - The bridge answers 404 without its key, and matches accounts by sign-in link
   (issuer + subject), never by name: names can be chosen.
 - The plugin is built against one Jellyfin version: rebuild it with each upgrade,

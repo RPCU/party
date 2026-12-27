@@ -21,6 +21,8 @@ type Config struct {
 	JellyfinURL    string
 	JellyfinPublic string
 	JellyfinKey    string
+	// Discord is the webhook that hears about new parties. Empty: off.
+	Discord string
 }
 
 // Load reads the settings through getenv.
@@ -36,6 +38,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Demo: get("DEMO", "") == "true", Port: get("LISTEN_PORT", "8080"), DataFile: get("DATA_FILE", "/data/party.json"),
 		PublicURL: address("PUBLIC_URL"), Issuer: address("OIDC_ISSUER"), ClientID: get("OIDC_CLIENT_ID", ""), ClientSecret: get("OIDC_CLIENT_SECRET", ""),
 		JellyfinURL: address("JELLYFIN_URL"), JellyfinPublic: address("JELLYFIN_PUBLIC_URL"), JellyfinKey: get("JELLYFIN_API_KEY", ""),
+		Discord: get("DISCORD_WEBHOOK", ""),
 	}
 	if c.JellyfinPublic == "" {
 		c.JellyfinPublic = c.JellyfinURL
