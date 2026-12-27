@@ -28,10 +28,13 @@ type stream struct {
 }
 
 func (s *stream) send(kind string, v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return
+	if b, err := json.Marshal(v); err == nil {
+		s.put(kind, b)
 	}
+}
+
+// put is send for what is JSON already.
+func (s *stream) put(kind string, b []byte) {
 	s.mu.Lock()
 	if s.pending[kind] == nil {
 		s.order = append(s.order, kind)
@@ -161,7 +164,7 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request, s *stream) {
 		case <-s.gone:
 			return
 		case <-beat.C:
-			b = []byte(": still here\n\n")
+			b = []byte("event: beat\ndata: {}\n\n") // a page can't see a comment
 		case <-s.wake:
 			b = s.take()
 		}

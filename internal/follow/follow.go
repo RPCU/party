@@ -2,6 +2,7 @@ package follow
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ type follower struct {
 	loaded  string // the media mpv has
 	rev     int    // the revision mpv is at
 	ready   bool   // in place, for rev
+	over    bool   // mpv closed it, at its end or for an error
 	stalled bool
 	paused  bool // what we told mpv
 	speed   float64
@@ -71,6 +73,7 @@ func Run(ctx context.Context, c *Client, o Options) error {
 	}
 	// It stays open between two videos; one we were lent closes as it did before.
 	_ = p.set("idle", "yes")
+	c.member = rand.Text()
 	go c.clock(ctx)
 	states, failed := make(chan room.State), make(chan error, 1)
 	go func() { failed <- c.listen(ctx, o.Party, o.Device, states) }()
@@ -172,8 +175,8 @@ func (f *follower) update(s room.State) {
 		if f.loaded == "" && f.has(s.Media.ID) { // it already plays here
 			f.loaded = s.Media.ID
 		}
-		if f.loaded != s.Media.ID {
-			f.loaded = s.Media.ID
+		if f.loaded != s.Media.ID || f.over {
+			f.loaded, f.over = s.Media.ID, false
 			_ = f.p.set("force-media-title", s.Media.Title)
 			_ = f.p.set("start", fmt.Sprintf("%.3f", f.goal()))
 			music := s.Media.Kind == "music"
@@ -194,7 +197,21 @@ func (f *follower) update(s room.State) {
 	case f.stalled && !s.Running && !f.paused:
 		f.pause(true)
 	}
+	f.again()
 	f.plan()
+}
+
+// again tells that mpv is ready to a server that forgot it: the connection was
+// cut for a while, and mpv has nothing to load.
+func (f *follower) again() {
+	if !f.ready || f.stalled || f.s.Rev != f.rev {
+		return
+	}
+	for _, m := range f.s.Members {
+		if m.ID == f.c.member && (m.State == "loading" || m.State == "behind") {
+			f.report(true)
+		}
+	}
 }
 
 // has tells whether the mpv we were given is already on this video. One that
@@ -246,6 +263,7 @@ func (f *follower) event(e event) {
 	}
 	switch e.Event {
 	case "playback-restart": // loaded or moved, the first picture is there
+		f.over = false
 		if !f.ready {
 			f.ready = true
 			f.report(true)
@@ -260,10 +278,10 @@ func (f *follower) event(e event) {
 	case "end-file":
 		switch e.Reason {
 		case "eof":
-			f.ready = false
+			f.ready, f.over = false, true
 			f.tell("ended", map[string]any{"rev": f.rev})
 		case "error":
-			f.ready = false
+			f.ready, f.over = false, true
 			f.say(map[string]any{"error": "mpv can't play this one"})
 		}
 	case "property-change":
