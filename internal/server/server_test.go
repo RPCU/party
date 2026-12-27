@@ -210,6 +210,7 @@ func TestStartWithMore(t *testing.T) {
 	id, _ := r["id"].(string)
 	see, _ := s.join("ann", id, "member-ann")
 	see("both in order, playing", func(x room.State) bool {
-		return x.Playing && x.Media != nil && x.Media.ID == "dQw4w9WgXcQ" && len(x.Queue) == 2 && x.Queue[0].ID == "aaaaaaaaaaa" && x.Queue[1].ID == "bbbbbbbbbbb"
+		return x.Playing && x.Media != nil && x.Media.ID == "dQw4w9WgXcQ" && len(x.Queue) == 2 && x.Queue[0].ID == "aaaaaaaaaaa" &&
+			x.Queue[1].ID == "bbbbbbbbbbb"
 	})
 }
