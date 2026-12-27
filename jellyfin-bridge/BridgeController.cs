@@ -160,6 +160,22 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
     public ActionResult<object> Get(Guid id, [FromQuery, Required] string session) =>
         Find(session) is { } s && groups.GetGroup(s, id) is { } info ? Ok(info) : NotFound();
 
+    // Jellyfin's web player turns a lone episode into the rest of its series, then
+    // fails because the group has only one. With another episode behind it, it
+    // plays what it is given. RPCU Party changes the media before that one starts.
+    private Guid[] Playlist(Guid item)
+    {
+        if (library.GetItemById(item) is not Episode { SeriesId: var series } || series == Guid.Empty)
+        {
+            return [item];
+        }
+
+        var all = library.GetItemList(new InternalItemsQuery { Recursive = true, IsVirtualItem = false, IncludeItemTypes = [BaseItemKind.Episode], AncestorIds = [series], Limit = 2000 })
+            .OrderBy(i => i.ParentIndexNumber ?? 999).ThenBy(i => i.IndexNumber ?? 999).Select(i => i.Id).ToList();
+        var after = all.SkipWhile(i => i != item).Skip(1).Concat(all).FirstOrDefault(i => i != item);
+        return after == Guid.Empty ? [item] : [item, after];
+    }
+
     /// <summary>Joins, leaves or controls. The session is the one it is done for, or as.</summary>
     [HttpPost("Groups/{id:guid}")]
     public ActionResult Do(Guid id, [FromBody] GroupCommand body)
@@ -174,7 +190,7 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         {
             case "join": groups.JoinGroup(s, new JoinGroupRequest(id), CancellationToken.None); break;
             case "leave": groups.LeaveGroup(s, new LeaveGroupRequest(), CancellationToken.None); break;
-            case "play": request = new PlayGroupRequest([body.Item], 0, body.Position); break;
+            case "play": request = new PlayGroupRequest(Playlist(body.Item), 0, body.Position); break;
             case "pause": request = new PauseGroupRequest(); break;
             case "resume": request = new UnpauseGroupRequest(); break;
             case "seek": request = new SeekGroupRequest(body.Position); break;
