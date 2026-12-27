@@ -61,6 +61,16 @@ const clip = t => {
   const s = String(t % 60).padStart(2, '0'), m = Math.floor(t / 60) % 60, hrs = Math.floor(t / 3600)
   return hrs ? `${hrs}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
 }
+// swap replaces what a box shows and keeps the keyboard where it was.
+function swap(box, ...nodes) {
+  const all = () => [...box.querySelectorAll('button')]
+  const name = b => b.getAttribute('aria-label') ?? b.textContent
+  const before = all(), at = before.indexOf(document.activeElement)
+  box.replaceChildren(...nodes)
+  if (at < 0) return
+  const after = all()
+  ;(after.find(b => name(b) === name(before[at])) ?? after[Math.min(at, after.length - 1)])?.focus()
+}
 const art = m => h('img', { src: m.art, alt: '', className: m.kind === 'jellyfin' ? 'tall' : '', loading: 'lazy', onerror: e => { e.target.style.visibility = 'hidden' } })
 
 // sure asks before something that can't be undone.
@@ -90,6 +100,8 @@ function finder(label, pick) {
   const isLink = t => /^(https?:\/\/)?([a-z-]+\.)*(youtube\.com|youtu\.be|youtube-nocookie\.com)\//i.test(t.trim())
   const choose = async what => {
     await pick(what)
+    clearTimeout(wait)
+    last++ // an answer still on its way would open the list again
     input.value = ''
     found.hidden = true
   }
@@ -136,11 +148,11 @@ function finder(label, pick) {
 // ---------------------------------------------------------------- home
 
 function home() {
-  const open = attempt(async what => {
+  const open = async what => {
     const r = await api('POST', '/api/parties', what.link === '' ? {} : what)
     sessionStorage.setItem('joined', r.id)
     location.assign(`/p/${r.id}`)
-  })
+  }
   main.replaceChildren(
     h('section', { className: 'start' },
       h('h1', {}, 'Watch or listen together'),
@@ -209,9 +221,10 @@ class Party {
 
   door() {
     return new Promise(ok => {
-      const door = h('dialog', { className: 'door', oncancel: e => e.preventDefault() },
+      // Browsers close it on a second Escape, whatever the page says: that is "Not now".
+      const door = h('dialog', { className: 'door', oncancel: e => e.preventDefault(), onclose: () => { if (!door.returnValue) location.assign('/') } },
         h('h2', {}, `${me.name}, you're invited`), h('p', {}, 'Your friends will see that you joined.'),
-        h('button', { className: 'btn primary', type: 'button', autofocus: true, onclick: () => { door.close(); door.remove(); ok() } }, 'Join the party'),
+        h('button', { className: 'btn primary', type: 'button', autofocus: true, onclick: () => { door.close('join'); door.remove(); ok() } }, 'Join the party'),
         h('a', { className: 'btn quiet', href: '/' }, 'Not now'))
       document.body.append(door)
       door.showModal()
@@ -272,14 +285,14 @@ class Party {
       title: h('h1'), notes: h('div', { 'aria-live': 'polite' }), stage: h('div'), video: h('div', { className: 'screen', hidden: true }),
       play: h('button', { className: 'play', type: 'button', onclick: () => this.act(this.s.playing ? 'pause' : 'play') }),
       name: h('b'), by: h('small'), status: h('span', { className: 'pill' }),
-      stop: h('button', { className: 'icon-btn', type: 'button', title: 'Stop for everyone', 'aria-label': 'Stop for everyone', onclick: () => this.act('stop') }, icon('stop')),
+      stop: h('button', { className: 'icon-btn stop', type: 'button', title: 'Stop for everyone', 'aria-label': 'Stop for everyone', onclick: () => this.act('stop') }, icon('stop')),
       next: h('button', { className: 'icon-btn', type: 'button', title: 'Next', 'aria-label': 'Next', onclick: () => this.act('next', { rev: this.s.rev }) }, icon('next')),
       vol: h('input', { type: 'range', className: 'vol', min: 0, max: 100, 'aria-label': 'Your volume', value: localStorage.getItem('volume') ?? 80, oninput: e => this.player?.setVolume(Number(e.target.value)) }),
       full: h('button', { className: 'icon-btn', type: 'button', onclick: () => this.full(!this.big) }, icon('full')),
       at: h('span', { className: 'num' }, '0:00'), length: h('span', { className: 'num' }),
       seek: h('input', {
         type: 'range', min: 0, max: 1, step: 1, value: 0, 'aria-label': 'Position',
-        oninput: e => { this.seekHeld = true; u.at.textContent = clip(e.target.value) },
+        oninput: e => { this.seekHeld = true; u.at.textContent = clip(e.target.value); u.seek.setAttribute('aria-valuetext', clip(e.target.value)) },
         onchange: e => { this.seekHeld = false; this.act('seek', { position: Number(e.target.value) }) },
       }),
       end: h('button', { className: 'btn quiet', type: 'button', hidden: true, onclick: attempt(async () => { if (await endParty(this.id, this.s.name)) location.assign('/') }) }, 'End party'),
@@ -445,7 +458,7 @@ class Party {
     const button = (name, label) => h('button', { className: 'btn', type: 'button', 'aria-pressed': mine.want === name ? 'true' : 'false', onclick: () => this.screen(mine.want === name ? '' : name) }, label)
     const names = new Set()
     const open = mine.open.filter(d => !names.has(d.name) && names.add(d.name))
-    this.ui.stage.replaceChildren(h('div', { className: 'film' }, h('img', { src: m.art, alt: '' }), h('div', {},
+    swap(this.ui.stage, h('div', { className: 'film' }, h('img', { src: m.art, alt: '' }), h('div', {},
       h('h2', {}, 'Where do you watch?'),
       h('p', { className: 'hint' }, text),
       mine.status !== 'account' && h('div', { className: 'choices' },
@@ -495,12 +508,20 @@ class Party {
     if (m && !s.playing && s.position < 1 && new Set(s.members.map(x => x.user)).size === 1) this.note('alone', 'good', 'Loaded. Send the invite link to your friends, then press play when everyone is here.')
     else this.note('alone')
 
-    u.queue.replaceChildren(...s.queue.map(e => h('div', { className: 'row' }, art(e),
+    this.queue(mayControl)
+    this.time()
+  }
+
+  // queue is drawn again only when it changed: a click on it isn't lost.
+  queue(mayControl) {
+    const { s, ui: u } = this, key = JSON.stringify([s.queue, mayControl])
+    if (key === this.queueKey) return
+    this.queueKey = key
+    swap(u.queue, ...s.queue.map(e => h('div', { className: 'row' }, art(e),
       h('span', { className: 'txt' }, h('b', { title: e.title }, e.title), h('small', {}, `Added by ${e.addedBy}`)),
       h('button', { className: 'icon-btn vote', type: 'button', title: 'Vote', 'aria-label': `Vote for ${e.title}`, 'aria-pressed': e.votes?.includes(me.id) ? 'true' : 'false', onclick: () => this.act('vote', { key: e.key }) }, icon('up'), String(e.votes?.length ?? 0)),
       mayControl && h('button', { className: 'icon-btn delete', type: 'button', title: 'Remove', 'aria-label': `Remove ${e.title}`, onclick: () => this.act('remove', { key: e.key }) }, icon('x')))))
     if (!s.queue.length) u.queue.replaceChildren(h('p', { className: 'hint' }, 'Add more below the player. The most wanted plays first.'))
-    this.time()
   }
 
   people(film) {
@@ -527,6 +548,7 @@ class Party {
     const p = position(this.s, this.clock.now())
     this.ui.at.textContent = clip(p)
     this.ui.seek.value = p
+    this.ui.seek.setAttribute('aria-valuetext', clip(p))
   }
 }
 

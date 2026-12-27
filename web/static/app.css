@@ -193,4 +193,8 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
   .start { padding: 24px 20px; }
   .film { grid-template-columns: 84px minmax(0, 1fr); gap: 16px; padding: 16px; }
   .vol { display: none; }
+  /* The title gets a line of its own, the buttons come below. */
+  .stage:not(.full) .now { flex-wrap: wrap; }
+  .stage:not(.full) .now .txt { flex-basis: calc(100% - 60px); }
+  .stage:not(.full) .now > .stop { margin-left: auto; }
 }
