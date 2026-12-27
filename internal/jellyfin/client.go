@@ -148,6 +148,20 @@ func (c *Client) Episodes(ctx context.Context, account, series string) ([]Found,
 	return f, err
 }
 
+// After finds the episode after one, if someone may watch it. ErrNone after the
+// last one, and for films.
+func (c *Client) After(ctx context.Context, account, id string) (Found, error) {
+	var f []Found
+	err := c.call(ctx, http.MethodGet, "Items?"+url.Values{"user": {account}, "after": {id}}.Encode(), nil, &f)
+	if err == nil && len(f) != 1 {
+		err = ErrNone
+	}
+	if err != nil {
+		return Found{}, err
+	}
+	return f[0], nil
+}
+
 // Item finds one film or episode someone may watch.
 func (c *Client) Item(ctx context.Context, account, id string) (Found, error) {
 	var f []Found

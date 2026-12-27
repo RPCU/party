@@ -53,6 +53,7 @@ func TestStarted(t *testing.T) {
 		Title: "Song",
 		By:    "Band",
 		Art:   "https://i.test/a.jpg",
+		Next:  "Refrain",
 		More:  2,
 	}
 	id, err := d.Started(t.Context(), p)
@@ -66,7 +67,7 @@ func TestStarted(t *testing.T) {
 	if e.URL != p.URL || strings.Contains(e.Title, "[x]") || strings.Contains(e.Title, "https://evil") || !strings.Contains(e.Description, `\*\*Ann\*\*`) {
 		t.Errorf("%+v", e)
 	}
-	for _, want := range []string{"Song", "Band", "2 more", "(https://party.test/p/abc)"} {
+	for _, want := range []string{"Song", "Band", "Next: Refrain", "2 more", "(https://party.test/p/abc)"} {
 		if !strings.Contains(e.Description, want) {
 			t.Errorf("no %q in %q", want, e.Description)
 		}

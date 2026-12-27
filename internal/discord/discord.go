@@ -48,7 +48,8 @@ func New(address string) (*Poster, error) {
 type Party struct {
 	Name, Host, URL string
 	Title, By, Art  string // what plays, if anything
-	More            int    // how many come after it
+	Next            string // what comes after it
+	More            int    // how many after that
 }
 
 type (
@@ -88,9 +89,12 @@ func build(p Party) payload {
 		if p.By != "" {
 			text += " · " + escaper.Replace(p.By)
 		}
-		if p.More > 0 {
-			text += fmt.Sprintf("\nand %d more in the queue", p.More)
-		}
+	}
+	if p.Next != "" {
+		text += "\n\n⏭️ Next: " + escaper.Replace(p.Next)
+	}
+	if p.More > 0 {
+		text += fmt.Sprintf("\nand %d more in the queue", p.More)
 	}
 	text += "\n\n**[Join the party](" + p.URL + ")**"
 	e := embed{Author: author{"RPCU Party", icon}, Title: "🎉 " + escaper.Replace(p.Name), URL: p.URL, Description: text, Color: color}

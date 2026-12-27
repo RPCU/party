@@ -544,7 +544,7 @@ class Party {
     if (key === this.queueKey) return
     this.queueKey = key
     swap(u.queue, ...s.queue.map(e => h('div', { className: 'row' }, art(e),
-      h('span', { className: 'txt' }, h('b', { title: e.title }, e.title), h('small', {}, `Added by ${e.addedBy}`)),
+      h('span', { className: 'txt' }, h('b', { title: e.title }, e.title), h('small', {}, e.auto ? 'Next episode, added by itself' : `Added by ${e.addedBy}`)),
       h('button', { className: 'icon-btn vote', type: 'button', title: 'Vote', 'aria-label': `Vote for ${e.title}`, 'aria-pressed': e.votes?.includes(me.id) ? 'true' : 'false', onclick: () => this.act('vote', { key: e.key }) }, icon('up'), String(e.votes?.length ?? 0)),
       mayControl && h('button', { className: 'icon-btn delete', type: 'button', title: 'Remove', 'aria-label': `Remove ${e.title}`, onclick: () => this.act('remove', { key: e.key }) }, icon('x')))))
     if (!s.queue.length) u.queue.replaceChildren(h('p', { className: 'hint' }, 'Add more below the player. The most wanted plays first.'))

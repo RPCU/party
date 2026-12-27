@@ -107,6 +107,9 @@ func (s *Server) Run(ctx context.Context) {
 		go s.checkAccounts(ctx)
 	}
 	go s.keepPosts(ctx)
+	if s.films != nil {
+		go s.keepNext(ctx)
+	}
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	for {

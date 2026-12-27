@@ -58,6 +58,10 @@ func (s *Server) message(host, id string, st room.State) discord.Party {
 	if m := st.Media; m != nil {
 		d.Title, d.By, d.Art = m.Title, m.By, m.Art
 	}
+	if len(st.Queue) > 0 {
+		d.Next = st.Queue[0].Title
+		d.More--
+	}
 	return d
 }
 

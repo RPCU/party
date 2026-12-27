@@ -329,7 +329,7 @@ func TestTheMessageFollowsTheParty(t *testing.T) {
 	}
 	look(1) // nothing changed
 	add("Two")
-	if p := look(2); p.Title != "One" || p.More != 1 {
+	if p := look(2); p.Title != "One" || p.Next != "Two" || p.More != 0 {
 		t.Fatalf("%+v", p)
 	}
 	if err := x.Next("demo-ann", x.State().Rev, false); err != nil {
@@ -339,7 +339,7 @@ func TestTheMessageFollowsTheParty(t *testing.T) {
 	look(3)
 	look(3) // patience
 	c.err, now = nil, now.Add(patience)
-	if p := look(4); p.Title != "Two" || p.More != 0 {
+	if p := look(4); p.Title != "Two" || p.Next != "" || p.More != 0 {
 		t.Fatalf("%+v", p)
 	}
 	srv.store.End(id)

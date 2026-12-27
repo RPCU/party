@@ -48,6 +48,8 @@ type Entry struct {
 	Key     string   `json:"key"`
 	AddedBy string   `json:"addedBy"`
 	Votes   []string `json:"votes,omitempty"` // user ids
+	// Auto is the next episode, which nobody asked for: all others go first.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // Member is one player of one person.
@@ -525,6 +527,17 @@ func (r *Room) Add(user, name string, list ...Media) (int, error) {
 	}
 	r.cue(first)
 	return len(list) + 1, nil
+}
+
+// Suggest queues what follows the media id by itself, unless something waits already.
+func (r *Room) Suggest(id string, m Media) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.s.Media == nil || r.s.Media.ID != id || len(r.s.Queue) > 0 {
+		return
+	}
+	r.s.Queue = append(r.s.Queue, Entry{Media: m, Key: r.key(), AddedBy: "Jellyfin", Auto: true})
+	r.settle()
 }
 
 // sort puts the most wanted first; equal ones keep their order.

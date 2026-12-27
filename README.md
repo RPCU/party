@@ -9,6 +9,7 @@ Watch or listen together, each in the app they like.
   and Jellyfin keeps them together. A show or a season queues all its episodes.
 - An invite link is all friends need. Whoever comes late catches up without
   stopping the others; whoever loads slowly is waited for, but not for ever.
+- The next episode of a show queues itself, after what people picked.
 - A queue with votes, and a party everyone controls or the host alone.
 - A tickbox at the start posts the invite link in a Discord channel. The message
   then follows the party: what plays, how much is queued, its name. It is
