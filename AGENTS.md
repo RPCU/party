@@ -29,6 +29,8 @@ minute of a video.
 - A player only speaks for itself: `hub.owns` checks the member's owner.
 - The party's id is the invitation. Never send it to YouTube (`Referrer-Policy`)
   or write it to a log above Info. Discord only gets it when the host ticks the box.
+- `keepPosts` edits the Discord message every few seconds at most, only when it
+  would say something else. Its id is saved, so a restart changes nothing.
 - The Discord webhook is a secret: never in an error, a log or the page.
 - `PairedFiles.cs` makes other servers' titles (MSFP Federation) play in Moonfin,
   which asks for a film without a sign-in unless its source is remote.

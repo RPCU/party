@@ -237,12 +237,20 @@ func TestNoticeKeepsTheInvitation(t *testing.T) {
 }
 
 type channel struct {
-	posts []discord.Party
-	err   error
+	posts, edits []discord.Party
+	err          error
 }
 
-func (c *channel) Started(_ context.Context, p discord.Party) error {
+func (c *channel) Started(_ context.Context, p discord.Party) (string, error) {
 	c.posts = append(c.posts, p)
+	return "m1", c.err
+}
+
+func (c *channel) Update(_ context.Context, m string, p discord.Party) error {
+	if m != "m1" {
+		return errors.New("another message")
+	}
+	c.edits = append(c.edits, p)
 	return c.err
 }
 
@@ -276,6 +284,75 @@ func TestTellsDiscordOnlyWhenAsked(t *testing.T) {
 	c.err = errors.New("down")
 	if r := start("bob", map[string]any{"announce": true}); r["announced"] != false || r["id"] == nil {
 		t.Fatalf("Discord is down, the party must start anyway: %v", r)
+	}
+}
+
+func TestTheMessageFollowsTheParty(t *testing.T) {
+	c := &channel{}
+	var srv *Server
+	s := demo(t, func(s *Server) { srv, s.discord, s.cfg.PublicURL = s, c, "https://party.test" })
+	_, r := s.call("ann", "POST", "/api/parties", map[string]any{"announce": true})
+	id := r["id"].(string)
+	now, troubles := time.Now(), map[string]trouble{}
+	look := func(edits int) discord.Party {
+		t.Helper()
+		now = now.Add(refresh)
+		srv.refreshPosts(t.Context(), now, troubles)
+		if len(c.edits) != edits {
+			t.Fatalf("%d edits, want %d: %+v", len(c.edits), edits, c.edits)
+		}
+		if edits == 0 {
+			return discord.Party{}
+		}
+		return c.edits[edits-1]
+	}
+	look(0)
+	x := srv.store.Party(id)
+	add := func(title string) {
+		t.Helper()
+		if _, err := x.Add("demo-ann", "ann", room.Media{Kind: "youtube", ID: title, Title: title, Length: 60}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("One")
+	if p := look(1); p.Title != "One" || p.Host != "ann" || p.More != 0 {
+		t.Fatalf("%+v", p)
+	}
+	look(1) // nothing changed
+	add("Two")
+	if p := look(2); p.Title != "One" || p.More != 1 {
+		t.Fatalf("%+v", p)
+	}
+	if err := x.Next("demo-ann", x.State().Rev, false); err != nil {
+		t.Fatal(err)
+	}
+	c.err = errors.New("busy")
+	look(3)
+	look(3) // patience
+	c.err, now = nil, now.Add(patience)
+	if p := look(4); p.Title != "Two" || p.More != 0 {
+		t.Fatalf("%+v", p)
+	}
+	srv.store.End(id)
+	if p := look(5); !p.Over {
+		t.Fatalf("%+v", p)
+	}
+	look(5)
+	if len(srv.store.Posts()) != 0 {
+		t.Fatal("remembers a party that is over")
+	}
+}
+
+func TestADeletedMessageIsLeftAlone(t *testing.T) {
+	c := &channel{}
+	var srv *Server
+	s := demo(t, func(s *Server) { srv, s.discord = s, c })
+	_, r := s.call("ann", "POST", "/api/parties", map[string]any{"announce": true})
+	_ = srv.store.Party(r["id"].(string)).Rename("demo-ann", "Other")
+	c.err = discord.ErrGone
+	srv.refreshPosts(t.Context(), time.Now(), map[string]trouble{})
+	if len(c.edits) != 1 || len(srv.store.Posts()) != 0 {
+		t.Fatal(c.edits, srv.store.Posts())
 	}
 }
 

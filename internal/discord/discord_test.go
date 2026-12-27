@@ -2,6 +2,7 @@ package discord
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,13 +33,16 @@ func TestAddress(t *testing.T) {
 
 func TestStarted(t *testing.T) {
 	var got payload
-	code := http.StatusOK
+	code, method, path := http.StatusOK, "", ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		got = payload{}
 		if err := json.Unmarshal(b, &got); err != nil {
 			t.Error(err)
 		}
+		method, path = r.Method, r.URL.Path
 		w.WriteHeader(code)
+		io.WriteString(w, `{"id":"123456789012345678"}`)
 	}))
 	defer srv.Close()
 	d := &Poster{srv.URL, srv.Client()}
@@ -51,8 +55,9 @@ func TestStarted(t *testing.T) {
 		Art:   "https://i.test/a.jpg",
 		More:  2,
 	}
-	if err := d.Started(t.Context(), p); err != nil {
-		t.Fatal(err)
+	id, err := d.Started(t.Context(), p)
+	if err != nil || id != "123456789012345678" {
+		t.Fatal(id, err)
 	}
 	e := got.Embeds[0]
 	if got.Mentions.Parse == nil || len(got.Mentions.Parse) != 0 {
@@ -69,8 +74,22 @@ func TestStarted(t *testing.T) {
 	if e.Thumbnail == nil || e.Thumbnail.URL != p.Art {
 		t.Error("no picture")
 	}
+	p.Over = true
+	if err := d.Update(t.Context(), id, p); err != nil || method != http.MethodPatch || path != "/messages/"+id {
+		t.Fatal(err, method, path)
+	}
+	if e := got.Embeds[0]; e.URL != "" || e.Thumbnail != nil || strings.Contains(e.Description, "party.test") || !strings.Contains(e.Description, "over") {
+		t.Errorf("an ended party still invites: %+v", e)
+	}
 	code = http.StatusNotFound
-	if err := d.Started(t.Context(), Party{}); err == nil || strings.Contains(err.Error(), srv.URL) {
+	if err := d.Update(t.Context(), id, p); !errors.Is(err, ErrGone) {
+		t.Error(err)
+	}
+	if err := d.Update(t.Context(), "../../x", p); !errors.Is(err, ErrGone) {
+		t.Error(err)
+	}
+	code = http.StatusInternalServerError
+	if _, err := d.Started(t.Context(), Party{}); err == nil || strings.Contains(err.Error(), srv.URL) {
 		t.Errorf("%v", err)
 	}
 }

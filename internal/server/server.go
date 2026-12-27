@@ -45,7 +45,8 @@ type Server struct {
 }
 
 type poster interface {
-	Started(ctx context.Context, p discord.Party) error
+	Started(ctx context.Context, p discord.Party) (string, error)
+	Update(ctx context.Context, message string, p discord.Party) error
 }
 
 type asset struct {
@@ -104,6 +105,7 @@ func (s *Server) Run(ctx context.Context) {
 	if s.auth != nil {
 		go s.checkAccounts(ctx)
 	}
+	go s.keepPosts(ctx)
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	for {

@@ -4,14 +4,12 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"regexp"
 	"slices"
 	"sync"
 	"time"
 
-	"github.com/RPCU/party/internal/discord"
 	"github.com/RPCU/party/internal/jellyfin"
 	"github.com/RPCU/party/internal/media"
 	"github.com/RPCU/party/internal/room"
@@ -161,46 +159,6 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		out["announced"] = s.announce(r.Context(), p, id, x.State(), len(in.Then))
 	}
 	reply(w, http.StatusOK, out)
-}
-
-// posted remembers who told Discord about a party lately.
-type posted struct {
-	mu   sync.Mutex
-	last map[string]time.Time
-}
-
-const quiet = time.Minute // between two messages of the same person
-
-// may says whether user can post now, and counts it.
-func (d *posted) may(user string, now time.Time) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	maps.DeleteFunc(d.last, func(_ string, at time.Time) bool { return now.Sub(at) >= quiet })
-	if _, recent := d.last[user]; recent {
-		return false
-	}
-	if d.last == nil {
-		d.last = map[string]time.Time{}
-	}
-	d.last[user] = now
-	return true
-}
-
-// announce posts the invitation and says whether it arrived. The party goes on
-// without it.
-func (s *Server) announce(ctx context.Context, p store.Person, id string, st room.State, more int) bool {
-	if s.discord == nil || !s.posted.may(p.Subject, time.Now()) {
-		return false
-	}
-	d := discord.Party{Name: st.Name, Host: p.Name, URL: s.cfg.PublicURL + "/p/" + id, More: len(st.Queue) + more}
-	if m := st.Media; m != nil {
-		d.Title, d.By, d.Art = m.Title, m.By, m.Art
-	}
-	if err := s.discord.Started(ctx, d); err != nil {
-		s.log.Warn("tell Discord", "error", err)
-		return false
-	}
-	return true
 }
 
 // queue adds many links, in their order. Those YouTube refuses are left out.

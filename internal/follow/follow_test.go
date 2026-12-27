@@ -167,6 +167,7 @@ func TestFollow(t *testing.T) {
 	p.mu.Lock()
 	p.say(map[string]any{"event": "end-file", "reason": "eof"})
 	p.mu.Unlock()
+	time.Sleep(200 * time.Millisecond) // the end comes first, not both at once
 	commands <- "seek 50"
 	until("back after the end", func(s room.State) bool { return s.Position == 50 && s.Members[0].State == "ready" })
 	commands <- "leave"

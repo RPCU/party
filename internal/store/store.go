@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/RPCU/party/internal/discord"
 	"github.com/RPCU/party/internal/room"
 )
 
@@ -54,6 +56,12 @@ type Device struct {
 	Used time.Time `json:"used"`
 }
 
+// Post is the Discord message about a party, and what it says.
+type Post struct {
+	Message string        `json:"message"`
+	Shown   discord.Party `json:"shown"`
+}
+
 type link struct {
 	secret, name string
 	who          *Person
@@ -66,6 +74,7 @@ type file struct {
 	// Accounts by subject, and signed-out sessions until they would have expired.
 	Accounts map[string]*account  `json:"accounts,omitempty"`
 	Ended    map[string]time.Time `json:"ended,omitempty"`
+	Posts    map[string]Post      `json:"posts,omitempty"` // by party
 }
 
 // Store is safe for concurrent use.
@@ -78,6 +87,7 @@ type Store struct {
 
 	accounts map[string]*account
 	ended    map[string]time.Time
+	posts    map[string]Post
 
 	written []byte
 	Changed func(id string, s room.State)
@@ -91,6 +101,7 @@ func Open(path string, changed func(string, room.State)) (*Store, error) {
 		links:    map[string]*link{},
 		accounts: map[string]*account{},
 		ended:    map[string]time.Time{},
+		posts:    map[string]Post{},
 		Changed:  changed,
 	}
 	if path == "" {
@@ -116,6 +127,9 @@ func Open(path string, changed func(string, room.State)) (*Store, error) {
 	}
 	if f.Ended != nil {
 		s.ended = f.Ended
+	}
+	if f.Posts != nil {
+		s.posts = f.Posts
 	}
 	for _, d := range s.devices {
 		if s.accounts[d.Who.Subject] == nil { // linked before accounts were checked
@@ -168,6 +182,27 @@ func (s *Store) End(id string) {
 	}
 }
 
+// Posts returns the Discord messages by party, also of parties that ended.
+func (s *Store) Posts() map[string]Post {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.posts)
+}
+
+// SetPost remembers a party's message.
+func (s *Store) SetPost(id string, p Post) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.posts[id] = p
+}
+
+// DropPost forgets it.
+func (s *Store) DropPost(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.posts, id)
+}
+
 // Parties returns them all.
 func (s *Store) Parties() map[string]*room.Room {
 	s.mu.Lock()
@@ -200,7 +235,7 @@ func (s *Store) Save() error {
 	})
 	s.devices = slices.DeleteFunc(s.devices, func(d Device) bool { return time.Since(d.Used) > tokenIdle })
 	s.tidy()
-	f.Devices, f.Accounts, f.Ended = s.devices, s.accounts, s.ended
+	f.Devices, f.Accounts, f.Ended, f.Posts = s.devices, s.accounts, s.ended, s.posts
 	for code, l := range s.links {
 		if time.Now().After(l.until) {
 			delete(s.links, code)

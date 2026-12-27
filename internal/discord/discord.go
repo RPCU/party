@@ -1,4 +1,5 @@
-// Package discord tells a Discord channel about a new party, through a webhook.
+// Package discord tells a Discord channel about a party, through a webhook, and
+// keeps that message up to date.
 package discord
 
 import (
@@ -23,6 +24,8 @@ const color = 0x42B0E5 // the homepage's blue
 // Only Discord's own addresses.
 var hook = regexp.MustCompile(`^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/(\d{15,22}/[A-Za-z0-9_-]{50,100})/?$`)
 
+var number = regexp.MustCompile(`^\d{15,22}$`)
+
 // Poster posts to one channel.
 type Poster struct {
 	url    string
@@ -44,8 +47,9 @@ func New(address string) (*Poster, error) {
 // Party is what the message says.
 type Party struct {
 	Name, Host, URL string
-	Title, By, Art  string // what plays first, if anything
+	Title, By, Art  string // what plays, if anything
 	More            int    // how many come after it
+	Over            bool
 }
 
 type (
@@ -59,14 +63,14 @@ type (
 	embed struct {
 		Author      author `json:"author"`
 		Title       string `json:"title"`
-		URL         string `json:"url"`
+		URL         string `json:"url,omitempty"`
 		Description string `json:"description"`
 		Color       int    `json:"color"`
 		Thumbnail   *image `json:"thumbnail,omitempty"`
 	}
 	payload struct {
-		Username string  `json:"username"`
-		Avatar   string  `json:"avatar_url"`
+		Username string  `json:"username,omitempty"`
+		Avatar   string  `json:"avatar_url,omitempty"`
 		Embeds   []embed `json:"embeds"`
 		// Nobody is tagged, whatever a name contains.
 		Mentions struct {
@@ -79,6 +83,9 @@ var escaper = strings.NewReplacer(`\`, `\\`, "*", `\*`, "_", `\_`, "~", `\~`, "`
 	"://", ":\u200b//") // a name is not a link
 
 func build(p Party) payload {
+	if p.Over {
+		p.URL, p.Title, p.Art = "", "", ""
+	}
 	text := "**" + escaper.Replace(p.Host) + "** started a party."
 	if p.Title != "" {
 		text += "\n\n▶️ **" + escaper.Replace(p.Title) + "**"
@@ -89,7 +96,11 @@ func build(p Party) payload {
 			text += fmt.Sprintf("\nand %d more in the queue", p.More)
 		}
 	}
-	text += "\n\n**[Join the party](" + p.URL + ")**"
+	if p.Over {
+		text += "\n\nThis party is over."
+	} else {
+		text += "\n\n**[Join the party](" + p.URL + ")**"
+	}
 	e := embed{Author: author{"RPCU Party", icon}, Title: "🎉 " + escaper.Replace(p.Name), URL: p.URL, Description: text, Color: color}
 	if strings.HasPrefix(p.Art, "https://") {
 		e.Thumbnail = &image{p.Art}
@@ -99,15 +110,43 @@ func build(p Party) payload {
 	return out
 }
 
-// Started posts the invitation.
-func (d *Poster) Started(ctx context.Context, p Party) error {
-	b, err := json.Marshal(build(p))
+// ErrGone means that someone deleted the message, or the whole webhook.
+var ErrGone = errors.New("the message is gone")
+
+// Started posts the invitation and returns the message's id.
+func (d *Poster) Started(ctx context.Context, p Party) (string, error) {
+	b, err := d.call(ctx, http.MethodPost, "?wait=true", build(p))
 	if err != nil {
-		return err
+		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.url+"?wait=true", bytes.NewReader(b))
+	var m struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil || !number.MatchString(m.ID) {
+		return "", errors.New("Discord didn't say which message it is")
+	}
+	return m.ID, nil
+}
+
+// Update rewrites a message, without telling anyone again.
+func (d *Poster) Update(ctx context.Context, message string, p Party) error {
+	if !number.MatchString(message) {
+		return ErrGone
+	}
+	v := build(p)
+	v.Username, v.Avatar = "", "" // only for new messages
+	_, err := d.call(ctx, http.MethodPatch, "/messages/"+message, v)
+	return err
+}
+
+func (d *Poster) call(ctx context.Context, method, path string, v payload) ([]byte, error) {
+	b, err := json.Marshal(v)
 	if err != nil {
-		return errors.New("could not prepare the call to Discord")
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, d.url+path, bytes.NewReader(b))
+	if err != nil {
+		return nil, errors.New("could not prepare the call to Discord")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := d.client.Do(req)
@@ -116,12 +155,15 @@ func (d *Poster) Started(ctx context.Context, p Party) error {
 		if errors.As(err, &u) {
 			err = u.Err
 		}
-		return fmt.Errorf("no answer from Discord: %w", err)
+		return nil, fmt.Errorf("no answer from Discord: %w", err)
 	}
 	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
-	if res.StatusCode >= 300 {
-		return errors.New("Discord answered " + res.Status)
+	b, err = io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	switch {
+	case res.StatusCode == http.StatusNotFound:
+		return nil, ErrGone
+	case res.StatusCode >= 300:
+		return nil, errors.New("Discord answered " + res.Status)
 	}
-	return nil
+	return b, err
 }

@@ -10,7 +10,8 @@ Watch or listen together, each in the app they like.
 - An invite link is all friends need. Whoever comes late catches up without
   stopping the others; whoever loads slowly is waited for, but not for ever.
 - A queue with votes, and a party everyone controls or the host alone.
-- A tickbox at the start posts the invite link in a Discord channel.
+- A tickbox at the start posts the invite link in a Discord channel. The message
+  then follows the party: what plays, how much is queued, its name and its end.
 - mpv can follow a party too, and so can any [program](#programs).
 
 One static Go binary, standard library only, and one JSON file for the data.
