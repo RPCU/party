@@ -16,10 +16,7 @@ import (
 	"github.com/RPCU/party/internal/store"
 )
 
-const (
-	maxHosted = 20 // parties per person
-	maxThen   = 50 // links queued at once
-)
+const maxThen = 50 // links queued at once
 
 var (
 	memberID = regexp.MustCompile(`^[A-Za-z0-9-]{8,40}$`)
@@ -126,16 +123,6 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := person(r)
-	hosted := 0
-	for _, x := range s.store.Parties() {
-		if x.State().Host == p.Subject {
-			hosted++
-		}
-	}
-	if hosted >= maxHosted {
-		fail(w, http.StatusTooManyRequests, "You already have many parties. Use one of them.")
-		return
-	}
 	var first []room.Media
 	if in.Link != "" || in.Item != "" {
 		var ok bool
@@ -144,6 +131,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	x, id, err := s.store.NewParty(short(in.Name, p.Name+"'s party", 60), p.Subject)
+	if errors.Is(err, store.ErrMany) {
+		fail(w, http.StatusTooManyRequests, "You already have many parties. End one of them first.")
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusTooManyRequests, "Too many parties are open. Try again later.")
 		return
