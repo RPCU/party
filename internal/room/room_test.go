@@ -326,3 +326,61 @@ func TestBegin(t *testing.T) {
 		}
 	})
 }
+
+func TestAGuestCantMoveAHostsParty(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := party(t)
+		r.Join("a", "host", "A", "", true)
+		r.Join("b", "bob", "B", "", true)
+		ok(t, r.Share("host", false))
+		added(t)(r.Add("bob", "B", video("x")))
+		if s := r.State(); s.Media != nil || len(s.Queue) != 1 {
+			t.Fatalf("a guest's media starts: %+v", s)
+		}
+		unknown := Media{Kind: "youtube", ID: "y"}
+		ok(t, r.Start("host", unknown))
+		rev := r.State().Rev
+		r.Length("b", rev, 1)
+		ok(t, r.Next("bob", rev, true))
+		if s := r.State(); s.Media == nil || s.Media.ID != "y" || s.Media.Length != 0 {
+			t.Fatalf("a guest's player ended it: %+v", s)
+		}
+		r.Length("a", rev, 100)
+		ok(t, r.Report("a", rev, true))
+		ok(t, r.Report("b", rev, true))
+		time.Sleep(99 * time.Second)
+		ok(t, r.Next("bob", rev, true)) // now anyone's player may say it is over
+		if s := r.State(); s.Media == nil || s.Media.ID != "x" {
+			t.Fatalf("does not go on: %+v", s)
+		}
+		// The host only watches: a guest's player is all there is.
+		r.Leave("a")
+		r.Join("a", "host", "A", "", false)
+		ok(t, r.Start("host", unknown))
+		r.Length("b", r.State().Rev, 50)
+		if r.State().Media.Length != 50 {
+			t.Fatal("nobody knows the length")
+		}
+	})
+}
+
+func TestAConnectionThatComesBackIsStillReady(t *testing.T) {
+	r := party(t)
+	r.Join("a", "host", "A", "", true)
+	r.Join("b", "bob", "B", "", true)
+	ok(t, r.Start("host", video("x")))
+	for _, id := range []string{"a", "b"} {
+		ok(t, r.Report(id, r.State().Rev, true))
+	}
+	ok(t, r.Pause("host"))
+	r.Join("b", "bob", "B", "", true)
+	ok(t, r.Play("host"))
+	if s := r.State(); !s.Running {
+		t.Fatalf("everyone waits for a player that is ready: %+v", s.Members)
+	}
+	r.Join("b", "bob", "B", "", false) // now a remote control
+	r.Join("b", "bob", "B", "", true)
+	if s := r.State(); s.Members[1].State != "behind" {
+		t.Fatalf("%+v", s.Members)
+	}
+}

@@ -120,7 +120,9 @@ func Restore(v Saved, now func() time.Time, changed func(State)) *Room {
 	r := New(v.ID, v.Name, v.Host, now, changed)
 	r.s = v.State
 	r.s.Members, r.s.Running = nil, false
-	r.s.Rev++
+	// The file may be older than what the players last heard: a revision they
+	// can't know makes them load again.
+	r.s.Rev += 1000
 	r.seen = v.Seen
 	if r.s.Queue == nil {
 		r.s.Queue = []Entry{}
@@ -308,6 +310,11 @@ func (r *Room) Join(id, user, name, device string, plays bool) {
 	m := &Member{ID: id, User: user, Name: name, Device: device, State: state, since: r.now()}
 	if old := r.members[id]; old != nil {
 		m.holds = old.holds
+		// Only its connection was cut: it still has what it loaded, and won't
+		// say so again.
+		if plays && old.State != "watching" {
+			m.State, m.since = old.State, old.since
+		}
 	}
 	r.members[id] = m
 	r.settle()
@@ -488,7 +495,8 @@ func (r *Room) Start(user string, m Media) error {
 // Add puts a media in the queue. When nothing plays it is loaded at once, and
 // starts too unless its owner is still alone: friends are on their way. Of
 // several, like the episodes of a season, as many as fit are kept, in order.
-// It returns how many.
+// It returns how many. What a guest adds to a host's party only waits in the
+// queue.
 func (r *Room) Add(user, name string, list ...Media) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -496,7 +504,7 @@ func (r *Room) Add(user, name string, list ...Media) (int, error) {
 		return 0, nil
 	}
 	var first *Media
-	if r.s.Media == nil {
+	if r.s.Media == nil && r.may(user) == nil {
 		first, list = &list[0], list[1:]
 	}
 	list = list[:min(len(list), maxQueue-len(r.s.Queue))]
@@ -583,6 +591,9 @@ func (r *Room) Next(user string, rev int, ended bool) error {
 	if ended && r.s.Media.Length > 0 && r.position(r.now()) < r.s.Media.Length-10 {
 		return nil // one player stopped early, not the media
 	}
+	if ended && r.s.Media.Length == 0 && !r.believed(user) {
+		return nil
+	}
 	if len(r.s.Queue) == 0 {
 		r.load(nil)
 		return nil
@@ -618,11 +629,27 @@ func (r *Room) Share(user string, on bool) error {
 	return nil
 }
 
+// believed tells whether a user's player may say how long a media is, or that
+// one without a length is over: it moves everyone on. When the host controls
+// alone, only the host's own player may, if there is one.
+func (r *Room) believed(user string) bool {
+	if r.outside() || r.may(user) == nil {
+		return true
+	}
+	for _, m := range r.members {
+		if m.User == r.s.Host && m.State != "watching" {
+			return false
+		}
+	}
+	return true
+}
+
 // Length is set by the first player that knows it.
 func (r *Room) Length(id string, rev int, length float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if m := r.s.Media; r.members[id] != nil && rev == r.s.Rev && m != nil && m.Length == 0 && length > 0 && length <= maxLength {
+	m, by := r.s.Media, r.members[id]
+	if by != nil && rev == r.s.Rev && m != nil && m.Length == 0 && length > 0 && length <= maxLength && r.believed(by.User) {
 		m.Length = length
 		r.settle()
 	}
