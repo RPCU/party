@@ -146,8 +146,9 @@ func (h *hub) end(party string) {
 	}
 }
 
-// serve writes events until the connection ends.
-func (h *hub) serve(w http.ResponseWriter, r *http.Request, s *stream) {
+// serve writes events until the connection ends, or allowed says no: someone
+// signed out, unlinked the program or lost the account.
+func (h *hub) serve(w http.ResponseWriter, r *http.Request, s *stream, allowed func() bool) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -164,6 +165,9 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request, s *stream) {
 		case <-s.gone:
 			return
 		case <-beat.C:
+			if !allowed() {
+				return
+			}
 			b = []byte("event: beat\ndata: {}\n\n") // a page can't see a comment
 		case <-s.wake:
 			b = s.take()

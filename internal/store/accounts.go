@@ -1,0 +1,126 @@
+package store
+
+import (
+	"maps"
+	"time"
+)
+
+const (
+	// trust is how long a sign-in counts without news from the provider. It is
+	// also the longest that a browser stays signed in.
+	trust      = 14 * 24 * time.Hour
+	checkEvery = time.Hour
+)
+
+// account is what is known about someone's account at the provider.
+type account struct {
+	// Refresh asks the provider about the account. Encrypted, empty if there is none.
+	Refresh string `json:"refresh,omitempty"`
+	// Confirmed is when the provider last said that the account works.
+	Confirmed time.Time `json:"confirmed"`
+	SignedIn  time.Time `json:"signedIn"`
+	// Blocked is when the provider refused it. Older sessions stay over, even
+	// after a new sign-in.
+	Blocked time.Time `json:"blocked,omitzero"`
+
+	tried time.Time
+}
+
+func (a *account) works() bool {
+	return a != nil && !a.Blocked.After(a.SignedIn) && time.Since(a.Confirmed) < trust
+}
+
+// SignedIn notes a sign-in: linked programs work again.
+func (s *Store) SignedIn(subject, refresh string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	a := s.accounts[subject]
+	if a == nil {
+		a = &account{}
+		s.accounts[subject] = a
+	}
+	a.Refresh, a.Confirmed, a.SignedIn, a.tried = refresh, now, now, now
+}
+
+// Valid tells whether a browser's session may still be used.
+func (s *Store) Valid(subject, session string, started time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.accounts[subject]
+	_, over := s.ended[session]
+	return !over && a.works() && started.After(a.Blocked)
+}
+
+// EndSession signs a session out.
+func (s *Store) EndSession(session string, until time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended[session] = until
+}
+
+// Check is an account to ask the provider about.
+type Check struct{ Subject, Refresh string }
+
+// Checks returns the accounts whose turn has come.
+func (s *Store) Checks() []Check {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var due []Check
+	for subject, a := range s.accounts {
+		if a.Refresh != "" && a.works() && time.Since(a.tried) >= checkEvery {
+			a.tried = time.Now()
+			due = append(due, Check{subject, a.Refresh})
+		}
+	}
+	return due
+}
+
+// current returns the account unless someone signed in during the check.
+func (s *Store) current(c Check) *account {
+	if a := s.accounts[c.Subject]; a != nil && a.Refresh == c.Refresh {
+		return a
+	}
+	return nil
+}
+
+// Confirm notes that the account works. refresh is for the next time.
+func (s *Store) Confirm(c Check, refresh string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.current(c); a != nil {
+		a.Refresh, a.Confirmed = refresh, time.Now()
+	}
+}
+
+// Forget notes that the provider can't be asked any more: the last answer counts
+// for a while, then the person signs in again.
+func (s *Store) Forget(c Check) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.current(c); a != nil {
+		a.Refresh = ""
+	}
+}
+
+// Block cuts an account's browsers and programs off until it signs in again.
+func (s *Store) Block(c Check) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.current(c); a != nil {
+		a.Refresh, a.Blocked = "", time.Now()
+	}
+}
+
+// tidy drops what no longer matters. A blocked account with programs stays, or
+// they would look like ones from before accounts were known.
+func (s *Store) tidy() {
+	maps.DeleteFunc(s.ended, func(_ string, until time.Time) bool { return time.Now().After(until) })
+	linked := map[string]bool{}
+	for _, d := range s.devices {
+		linked[d.Who.Subject] = true
+	}
+	maps.DeleteFunc(s.accounts, func(subject string, a *account) bool {
+		return !linked[subject] && time.Since(a.SignedIn) > trust
+	})
+}

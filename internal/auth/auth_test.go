@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,16 @@ import (
 
 	"github.com/RPCU/party/internal/config"
 )
+
+// memory is Sessions without a file.
+type memory struct {
+	refresh string
+	ended   map[string]bool
+}
+
+func (m *memory) SignedIn(_, refresh string)                { m.refresh = refresh }
+func (m *memory) Valid(_, session string, _ time.Time) bool { return !m.ended[session] }
+func (m *memory) EndSession(session string, _ time.Time)    { m.ended[session] = true }
 
 // idp is a provider whose ID token carries the given claims.
 func idp(t *testing.T, claims map[string]any) *Auth {
@@ -29,6 +40,17 @@ func idp(t *testing.T, claims map[string]any) *Auth {
 		json.NewEncoder(w).Encode(map[string]any{"sub": "u1", "name": "From userinfo", "preferred_username": "khoa"})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("grant_type") == "refresh_token" {
+			answer := map[string]string{"access_token": "at", "refresh_token": "rt2"}
+			if e, ok := claims["refuse"].([2]string); ok {
+				w.WriteHeader(http.StatusBadRequest)
+				answer = map[string]string{"error": e[0], "error_description": e[1]}
+			} else if r.FormValue("refresh_token") != "rt1" {
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+			json.NewEncoder(w).Encode(answer)
+			return
+		}
 		if id, secret, _ := r.BasicAuth(); id != "client" || secret != "secret" || r.FormValue("code_verifier") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -49,11 +71,11 @@ func idp(t *testing.T, claims map[string]any) *Auth {
 			}
 		}
 		b, _ := json.Marshal(c)
-		json.NewEncoder(w).Encode(map[string]string{"id_token": "e30." + base64.RawURLEncoding.EncodeToString(b) + ".sig", "access_token": "at"})
+		json.NewEncoder(w).Encode(map[string]string{"id_token": "e30." + base64.RawURLEncoding.EncodeToString(b) + ".sig", "access_token": "at", "refresh_token": "rt1"})
 	})
 	a, err := New(
 		config.Config{PublicURL: "https://app.test", Issuer: srv.URL, ClientID: "client", ClientSecret: "secret"},
-		slog.New(slog.DiscardHandler),
+		slog.New(slog.DiscardHandler), &memory{ended: map[string]bool{}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +135,7 @@ func TestSignIn(t *testing.T) {
 	// Another client secret can't read the session.
 	b := idp(t, nil)
 	b.aead = func() *Auth {
-		n, _ := New(config.Config{ClientSecret: "rotated"}, slog.New(slog.DiscardHandler))
+		n, _ := New(config.Config{ClientSecret: "rotated"}, slog.New(slog.DiscardHandler), nil)
 		return n
 	}().aead
 	if _, ok := session(b, w); ok {
@@ -169,5 +191,53 @@ func TestCookiesAreNotInterchangeable(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.TrimSpace(w.Result().Cookies()[0].Value)})
 	if _, ok := a.User(r); ok {
 		t.Error("the login cookie works as a session")
+	}
+}
+
+func TestSignOutEndsEveryCopy(t *testing.T) {
+	a := idp(t, nil)
+	stolen, _ := signIn(t, a, nil)
+	other, _ := signIn(t, a, nil)
+	r := httptest.NewRequest("POST", "/auth/logout", nil)
+	for _, c := range stolen.Result().Cookies() {
+		r.AddCookie(c)
+	}
+	a.Logout(httptest.NewRecorder(), r)
+	if _, ok := session(a, stolen); ok {
+		t.Error("a copy of the cookie still works")
+	}
+	if _, ok := session(a, other); !ok {
+		t.Error("another browser was signed out too")
+	}
+}
+
+func TestRefresh(t *testing.T) {
+	for name, x := range map[string]struct {
+		refuse any
+		want   error
+	}{
+		"works":            {},
+		"disabled account": {[2]string{"invalid_request", "Errors.User.NotActive"}, ErrBlocked},
+		"too old":          {[2]string{"invalid_request", "Errors.OIDCSession.RefreshTokenInvalid"}, ErrSignInOver},
+		"standard answer":  {[2]string{"invalid_grant", ""}, ErrSignInOver},
+	} {
+		a := idp(t, map[string]any{"refuse": x.refuse})
+		if _, err := signIn(t, a, nil); err != nil {
+			t.Fatal(err)
+		}
+		first := a.sessions.(*memory).refresh
+		if first == "" || strings.Contains(first, "rt1") {
+			t.Fatalf("kept %q", first)
+		}
+		next, err := a.Refresh(t.Context(), first)
+		if !errors.Is(err, x.want) || (x.want == nil && (err != nil || next == "" || next == first)) {
+			t.Errorf("%s: %q, %v", name, next, err)
+		}
+	}
+	// A wrong registration of this app must not cut everyone off.
+	a := idp(t, map[string]any{"refuse": [2]string{"unauthorized_client", ""}})
+	signIn(t, a, nil)
+	if _, err := a.Refresh(t.Context(), a.sessions.(*memory).refresh); err == nil || errors.Is(err, ErrBlocked) || errors.Is(err, ErrSignInOver) {
+		t.Errorf("wrong registration: %v", err)
 	}
 }
