@@ -9,7 +9,7 @@
 - `internal/follow` + `cmd/desktop.go`: a party in mpv, for terminals and nixbook's
   side panel. Its `--json` lines are what the panel reads: change both together.
 - `web/static/sync.js` is the clock and the YouTube player, `app.js` the page.
-- `jellyfin-bridge/` is the Jellyfin plugin (C#, .NET 9).
+- `jellyfin-bridge/` is the Jellyfin plugin (C#, .NET 10).
 
 ## Check
 
@@ -30,6 +30,8 @@ minute of a video.
 - The party's id is the invitation. Never send it to YouTube (`Referrer-Policy`)
   or write it to a log above Info. Discord only gets it when the host ticks the box.
 - The Discord webhook is a secret: never in an error, a log or the page.
+- `PairedFiles.cs` makes other servers' titles (MSFP Federation) play in Moonfin,
+  which asks for a film without a sign-in unless its source is remote.
 - The bridge answers 404 without its key, and matches accounts by sign-in link
   (issuer + subject), never by name: names can be chosen.
 - The plugin is built against one Jellyfin version: rebuild it with each upgrade,

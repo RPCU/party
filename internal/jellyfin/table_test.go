@@ -313,3 +313,29 @@ func TestPatienceForEveryWait(t *testing.T) {
 		t.Fatal("nobody waits for it")
 	}
 }
+
+func TestTheFirstLoadGetsItsTime(t *testing.T) {
+	b, s, r, look := setup(t)
+	s.Choose(t.Context(), "p", r, "a", "A", Any)
+	look("joined none")
+	if err := s.Control(t.Context(), "p", r, "resume", 0); err != nil { // without waiting for b
+		t.Fatal(err)
+	}
+	look("joined none")
+	if !b.did("play a") {
+		t.Fatalf("not started: %v", b.log)
+	}
+	if !s.tables["p"].push.IsZero() {
+		t.Fatal("hurries an app that has just begun to load")
+	}
+	s.tables["p"].since = time.Now().Add(-eager - time.Second)
+	look("joined none")
+	if b.did("resume a") {
+		t.Fatal("goes on after a few seconds")
+	}
+	s.tables["p"].since = time.Now().Add(-stuck - time.Second)
+	look("joined none")
+	if !b.did("resume a") {
+		t.Fatal("waits for ever")
+	}
+}

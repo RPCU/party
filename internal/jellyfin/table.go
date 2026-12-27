@@ -424,6 +424,7 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 		}
 		t.mu.Lock()
 		t.began, t.pressed, t.state, t.since = true, false, "Waiting", now
+		t.push = time.Time{} // the film only begins to load: a TV needs more than eager
 		t.mu.Unlock()
 		t.room.Sync(rev, true, false, t.room.Position())
 		return
