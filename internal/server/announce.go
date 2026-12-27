@@ -64,7 +64,7 @@ func (s *Server) message(host, id string, st room.State) discord.Party {
 const (
 	refresh  = 3 * time.Second // Discord allows more, but a skipped song needs no message
 	patience = time.Minute     // after Discord refused
-	giveUp   = 10              // tries to say that a party is over
+	giveUp   = 10              // tries to delete the message of a party that is over
 )
 
 type trouble struct {
@@ -72,7 +72,8 @@ type trouble struct {
 	tries int
 }
 
-// keepPosts makes the messages say what their parties play, until ctx ends.
+// keepPosts makes the messages say what their parties play, until ctx ends, and
+// deletes them with their parties.
 func (s *Server) keepPosts(ctx context.Context) {
 	tick := time.NewTicker(refresh)
 	defer tick.Stop()
@@ -89,20 +90,22 @@ func (s *Server) keepPosts(ctx context.Context) {
 
 func (s *Server) refreshPosts(ctx context.Context, now time.Time, troubles map[string]trouble) {
 	for id, p := range s.store.Posts() {
-		var d discord.Party
-		x := s.store.Party(id)
+		x, d, bad := s.store.Party(id), p.Shown, troubles[id]
 		if x != nil {
-			d = s.message(p.Shown.Host, id, x.State())
-		} else {
-			d = p.Shown
-			d.Over = true
+			d = s.message(d.Host, id, x.State())
+			if d == p.Shown || s.discord == nil {
+				continue
+			}
 		}
-		bad := troubles[id]
-		if d == p.Shown || now.Before(bad.until) || (s.discord == nil && x != nil) {
+		if now.Before(bad.until) {
 			continue
 		}
 		err := discord.ErrGone // Discord was switched off
-		if s.discord != nil {
+		switch {
+		case s.discord == nil:
+		case x == nil:
+			err = s.discord.Delete(ctx, p.Message)
+		default:
 			err = s.discord.Update(ctx, p.Message, d)
 		}
 		switch {

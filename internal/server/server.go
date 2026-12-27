@@ -47,6 +47,7 @@ type Server struct {
 type poster interface {
 	Started(ctx context.Context, p discord.Party) (string, error)
 	Update(ctx context.Context, message string, p discord.Party) error
+	Delete(ctx context.Context, message string) error
 }
 
 type asset struct {

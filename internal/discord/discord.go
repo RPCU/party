@@ -49,7 +49,6 @@ type Party struct {
 	Name, Host, URL string
 	Title, By, Art  string // what plays, if anything
 	More            int    // how many come after it
-	Over            bool
 }
 
 type (
@@ -63,7 +62,7 @@ type (
 	embed struct {
 		Author      author `json:"author"`
 		Title       string `json:"title"`
-		URL         string `json:"url,omitempty"`
+		URL         string `json:"url"`
 		Description string `json:"description"`
 		Color       int    `json:"color"`
 		Thumbnail   *image `json:"thumbnail,omitempty"`
@@ -83,9 +82,6 @@ var escaper = strings.NewReplacer(`\`, `\\`, "*", `\*`, "_", `\_`, "~", `\~`, "`
 	"://", ":\u200b//") // a name is not a link
 
 func build(p Party) payload {
-	if p.Over {
-		p.URL, p.Title, p.Art = "", "", ""
-	}
 	text := "**" + escaper.Replace(p.Host) + "** started a party."
 	if p.Title != "" {
 		text += "\n\n▶️ **" + escaper.Replace(p.Title) + "**"
@@ -96,11 +92,7 @@ func build(p Party) payload {
 			text += fmt.Sprintf("\nand %d more in the queue", p.More)
 		}
 	}
-	if p.Over {
-		text += "\n\nThis party is over."
-	} else {
-		text += "\n\n**[Join the party](" + p.URL + ")**"
-	}
+	text += "\n\n**[Join the party](" + p.URL + ")**"
 	e := embed{Author: author{"RPCU Party", icon}, Title: "🎉 " + escaper.Replace(p.Name), URL: p.URL, Description: text, Color: color}
 	if strings.HasPrefix(p.Art, "https://") {
 		e.Thumbnail = &image{p.Art}
@@ -139,10 +131,22 @@ func (d *Poster) Update(ctx context.Context, message string, p Party) error {
 	return err
 }
 
-func (d *Poster) call(ctx context.Context, method, path string, v payload) ([]byte, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
+// Delete removes a message: its party is over.
+func (d *Poster) Delete(ctx context.Context, message string) error {
+	if !number.MatchString(message) {
+		return ErrGone
+	}
+	_, err := d.call(ctx, http.MethodDelete, "/messages/"+message, nil)
+	return err
+}
+
+func (d *Poster) call(ctx context.Context, method, path string, v any) ([]byte, error) {
+	var b []byte
+	var err error
+	if v != nil {
+		if b, err = json.Marshal(v); err != nil {
+			return nil, err
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, d.url+path, bytes.NewReader(b))
 	if err != nil {

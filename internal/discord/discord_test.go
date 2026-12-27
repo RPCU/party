@@ -37,7 +37,7 @@ func TestStarted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		got = payload{}
-		if err := json.Unmarshal(b, &got); err != nil {
+		if err := json.Unmarshal(b, &got); err != nil && r.Method != http.MethodDelete {
 			t.Error(err)
 		}
 		method, path = r.Method, r.URL.Path
@@ -74,18 +74,22 @@ func TestStarted(t *testing.T) {
 	if e.Thumbnail == nil || e.Thumbnail.URL != p.Art {
 		t.Error("no picture")
 	}
-	p.Over = true
+	p.Title = "Next"
 	if err := d.Update(t.Context(), id, p); err != nil || method != http.MethodPatch || path != "/messages/"+id {
 		t.Fatal(err, method, path)
 	}
-	if e := got.Embeds[0]; e.URL != "" || e.Thumbnail != nil || strings.Contains(e.Description, "party.test") || !strings.Contains(e.Description, "over") {
-		t.Errorf("an ended party still invites: %+v", e)
+	if !strings.Contains(got.Embeds[0].Description, "Next") || got.Username != "" {
+		t.Errorf("%+v", got)
+	}
+	code = http.StatusNoContent
+	if err := d.Delete(t.Context(), id); err != nil || method != http.MethodDelete || path != "/messages/"+id {
+		t.Fatal(err, method, path)
 	}
 	code = http.StatusNotFound
 	if err := d.Update(t.Context(), id, p); !errors.Is(err, ErrGone) {
 		t.Error(err)
 	}
-	if err := d.Update(t.Context(), "../../x", p); !errors.Is(err, ErrGone) {
+	if err := d.Delete(t.Context(), "../../x"); !errors.Is(err, ErrGone) {
 		t.Error(err)
 	}
 	code = http.StatusInternalServerError

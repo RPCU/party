@@ -238,7 +238,16 @@ func TestNoticeKeepsTheInvitation(t *testing.T) {
 
 type channel struct {
 	posts, edits []discord.Party
+	deleted      int
 	err          error
+}
+
+func (c *channel) Delete(_ context.Context, m string) error {
+	if m != "m1" {
+		return errors.New("another message")
+	}
+	c.deleted++
+	return c.err
 }
 
 func (c *channel) Started(_ context.Context, p discord.Party) (string, error) {
@@ -334,12 +343,13 @@ func TestTheMessageFollowsTheParty(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	srv.store.End(id)
-	if p := look(5); !p.Over {
-		t.Fatalf("%+v", p)
-	}
-	look(5)
-	if len(srv.store.Posts()) != 0 {
-		t.Fatal("remembers a party that is over")
+	c.err = errors.New("busy")
+	look(4)
+	c.err, now = nil, now.Add(patience)
+	look(4)
+	look(4)
+	if c.deleted != 2 || len(srv.store.Posts()) != 0 {
+		t.Fatalf("%d tries to delete it, %v", c.deleted, srv.store.Posts())
 	}
 }
 
