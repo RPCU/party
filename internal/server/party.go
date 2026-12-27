@@ -50,8 +50,14 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(parties, func(a, b party) int {
 		return cmp.Or(len(b.People)-len(a.People), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
+	// Only a linked account can be unlinked: not the one someone signs in with.
+	linked, _ := s.store.Jellyfin(p.Subject)
+	if jellyfin.IsSubject(p.Subject) {
+		linked.Name = ""
+	}
 	reply(w, http.StatusOK, map[string]any{
-		"id": p.Subject, "name": p.Name, "demo": s.cfg.Demo, "jellyfin": s.films != nil, "jellyfinUrl": s.cfg.JellyfinPublic,
+		"linked": linked.Name,
+		"id":     p.Subject, "name": p.Name, "demo": s.cfg.Demo, "jellyfin": s.films != nil, "jellyfinUrl": s.cfg.JellyfinPublic,
 		"discord": s.discord != nil,
 		"url":     s.cfg.PublicURL, "parties": parties, "devices": s.store.Devices(p.Subject),
 	})
@@ -69,7 +75,10 @@ func (s *Server) find(w http.ResponseWriter, r *http.Request, in wanted) ([]room
 	}
 	if in.Item != "" {
 		list, err := s.film(r.Context(), person(r), in.Item)
-		if err != nil {
+		switch {
+		case errors.Is(err, jellyfin.ErrNoAccount):
+			noAccount(w)
+		case err != nil:
 			fail(w, http.StatusBadRequest, "Jellyfin doesn't have this one for you.")
 		}
 		return list, err == nil
@@ -93,7 +102,7 @@ func (s *Server) film(ctx context.Context, p store.Person, id string) ([]room.Me
 	if s.films == nil || !itemID.MatchString(id) {
 		return nil, jellyfin.ErrNone
 	}
-	a, err := s.films.Client.Account(ctx, s.cfg.Issuer, p.Subject)
+	a, err := s.films.Account(ctx, p.Subject)
 	if err != nil {
 		return nil, err
 	}
@@ -398,9 +407,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Jellyfin isn't connected.")
 		return
 	}
-	a, err := s.films.Client.Account(r.Context(), s.cfg.Issuer, person(r).Subject)
-	if errors.Is(err, jellyfin.ErrNone) {
-		fail(w, http.StatusConflict, "Sign in to Jellyfin once with your RPCU account, then search again.")
+	a, err := s.films.Account(r.Context(), person(r).Subject)
+	if errors.Is(err, jellyfin.ErrNoAccount) {
+		noAccount(w)
 		return
 	}
 	var found []jellyfin.Found

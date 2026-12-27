@@ -1,4 +1,4 @@
-// Package auth signs users in with OpenID Connect and keeps the session in an
+// Package auth signs users in with OpenID Connect or Jellyfin, and keeps the session in an
 // encrypted cookie.
 package auth
 
@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/RPCU/party/internal/config"
+	"github.com/RPCU/party/internal/jellyfin"
 )
 
 const (
@@ -91,10 +92,18 @@ type Auth struct {
 	provider *provider
 }
 
-// New derives the cookie key from the client secret: rotating the secret signs
-// everyone out, and there is no second secret to manage.
+// New derives the cookie key from the client secret, or from the bridge's key when
+// there is no provider: rotating it signs everyone out, and there is no second
+// secret to manage.
 func New(cfg config.Config, log *slog.Logger, sessions Sessions) (*Auth, error) {
-	key, err := hkdf.Key(sha256.New, []byte(cfg.ClientSecret), nil, "party session cookie", 32)
+	secret := cfg.ClientSecret
+	if !cfg.HasOpenID() {
+		secret = cfg.JellyfinKey
+	}
+	if secret == "" {
+		return nil, errors.New("no secret to encrypt the sessions with")
+	}
+	key, err := hkdf.Key(sha256.New, []byte(secret), nil, "party session cookie", 32)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +152,7 @@ func clearCookie(w http.ResponseWriter, name string) {
 // User returns the signed-in user, if any.
 func (a *Auth) User(r *http.Request) (User, bool) {
 	var u User
-	if !a.open(r, sessionCookie, &u) || time.Now().After(u.Expires) || u.ID == "" || !a.sessions.Valid(u.Subject, u.ID, u.Started) {
+	if !a.open(r, sessionCookie, &u) || time.Now().After(u.Expires) || u.ID == "" || !a.Allowed(u.Subject) || !a.sessions.Valid(u.Subject, u.ID, u.Started) {
 		return User{}, false
 	}
 	return u, true
@@ -291,12 +300,16 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) (string, error) 
 			return next, err
 		}
 	}
-	u := User{
-		Subject: c.Subject, Name: cmpOr(c.Name, c.Username, "Someone"), Username: c.Username,
-		ID: rand.Text(), Started: time.Now(), Expires: time.Now().Add(sessionTTL),
-	}
+	u := newUser(c.Subject, c.Name, c.Username)
 	a.sessions.SignedIn(u.Subject, a.hide(tok.Refresh))
 	return next, a.seal(w, sessionCookie, u, sessionTTL)
+}
+
+func newUser(subject, name, username string) User {
+	return User{
+		Subject: subject, Name: cmpOr(name, username, "Someone"), Username: username,
+		ID: rand.Text(), Started: time.Now(), Expires: time.Now().Add(sessionTTL),
+	}
 }
 
 type tokens struct {
@@ -436,6 +449,8 @@ func (a *Auth) check(token, nonce string) (claims, error) {
 		return c, errors.New("the ID token is from another sign-in")
 	case c.Subject == "":
 		return c, errors.New("the ID token names nobody")
+	case jellyfin.IsSubject(c.Subject):
+		return c, errors.New("the ID token uses a name kept for Jellyfin accounts")
 	}
 	return c, nil
 }

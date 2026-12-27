@@ -36,3 +36,6 @@ jobs:
 
       - name: Build
         run: dotnet build jellyfin-bridge -c Release
+
+      - name: Build for Jellyfin 10.11
+        run: dotnet build jellyfin-bridge -c Release -p:JellyfinVersion=10.11.11

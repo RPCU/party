@@ -339,3 +339,17 @@ func TestTheFirstLoadGetsItsTime(t *testing.T) {
 		t.Fatal("waits for ever")
 	}
 }
+
+func TestAnotherAccount(t *testing.T) {
+	b, s, r, look := setup(t)
+	s.Changed = func(string, []Seat) {}
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	s.Choose(t.Context(), "p", r, "b", "B", "tv-b")
+	look("joined joined")
+	b.set(func() { b.log = nil })
+	s.Forget(t.Context(), "b")
+	if !b.did("leave b") || b.did("leave a") {
+		t.Fatalf("%v", b.log)
+	}
+	look("joined none") // to choose again
+}

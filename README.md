@@ -34,12 +34,13 @@ change of speed, a big one with a jump.
 | Variable                    | Default            | Description                                                            |
 | --------------------------- | ------------------ | ---------------------------------------------------------------------- |
 | `PARTY_PUBLIC_URL`          | required           | Address of the page, `https://…`. Sign-in returns to `/auth/callback`. |
-| `PARTY_OIDC_ISSUER`         | required           | OpenID Connect provider.                                               |
-| `PARTY_OIDC_CLIENT_ID`      | required           |                                                                        |
-| `PARTY_OIDC_CLIENT_SECRET`  | required           | Also encrypts the sessions: changing it signs everyone out.            |
+| `PARTY_SIGN_IN`             | `openid`           | `openid`, `jellyfin` (no provider needed) or `both`. See below.        |
+| `PARTY_OIDC_ISSUER`         | with OpenID        | OpenID Connect provider.                                               |
+| `PARTY_OIDC_CLIENT_ID`      | with OpenID        |                                                                        |
+| `PARTY_OIDC_CLIENT_SECRET`  | with OpenID        | Also encrypts the sessions: changing it signs everyone out.            |
 | `PARTY_JELLYFIN_URL`        |                    | Jellyfin, as the server reaches it. Empty: YouTube only.               |
 | `PARTY_JELLYFIN_PUBLIC_URL` | the one above      | Jellyfin, as people reach it.                                          |
-| `PARTY_JELLYFIN_API_KEY`    |                    | The bridge's key, see below.                                           |
+| `PARTY_JELLYFIN_API_KEY`    |                    | The bridge's key, see below. Encrypts the sessions without OpenID.     |
 | `PARTY_DISCORD_WEBHOOK`     |                    | Channel for new parties, when their host asks. Empty: no tickbox.      |
 | `PARTY_DATA_FILE`           | `/data/party.json` |                                                                        |
 | `PARTY_LISTEN_PORT`         | `8080`             |                                                                        |
@@ -63,8 +64,49 @@ A proxy in front must not cut long answers: the page keeps one open.
   value. The key opens the bridge and nothing else in Jellyfin.
 - If people signed in with an older version of Jellyfin Security, their links have
   no issuer: set `PARTY_BRIDGE_PROVIDER` to the plugin's id of the same provider.
-- Accounts are matched through the sign-in links that the Jellyfin Security
-  plugin keeps, never by name. Sign in to Jellyfin once with the same account.
+
+### Which account is yours
+
+- **Jellyfin Security and RPCU Party with the same provider**: found by itself, once
+  you signed in to Jellyfin. Accounts are never matched by name.
+- **Any other sign-in, or none**: "Link my Jellyfin" shows a code. Accept it in a
+  Jellyfin app where you are signed in, once. It works with passwords, LDAP and
+  every sign-in plugin.
+- **`PARTY_SIGN_IN=jellyfin`**: the same code signs you in to RPCU Party itself, and
+  no OpenID provider is needed. Everyone with an account in that Jellyfin can come
+  in. With `both`, the two ways make two different people here.
+
+The code is Jellyfin's Quick Connect, which is on unless its administrator turned it
+off. RPCU Party keeps the account's id and name, never a password or a token.
+
+### Your own server, without OpenID
+
+```yaml
+services:
+  party:
+    image: zot.rpcu.io/public/party:<version> # 8 first characters of a commit
+    restart: unless-stopped
+    environment:
+      PARTY_SIGN_IN: jellyfin
+      PARTY_PUBLIC_URL: https://party.example.org
+      PARTY_JELLYFIN_URL: http://jellyfin:8096
+      PARTY_JELLYFIN_PUBLIC_URL: https://jellyfin.example.org
+      PARTY_JELLYFIN_API_KEY: ${PARTY_BRIDGE_KEY}
+    volumes: [party:/data] # writable by the image's user
+volumes:
+  party:
+```
+
+1. Make a key with `openssl rand -hex 32`. Give it to RPCU Party as above and to
+   Jellyfin as `PARTY_BRIDGE_KEY`.
+2. Put the plugin for your version in Jellyfin's data folder and restart Jellyfin.
+   `zot.rpcu.io/public/party-bridge:<version>` holds it for 12.4 in `/plugin` and
+   for 10.11 in `/plugin-10.11`. For another version:
+   `dotnet build jellyfin-bridge -c Release -p:JellyfinVersion=<version>`.
+3. Serve RPCU Party over HTTPS: browsers don't keep the sign-in otherwise.
+
+Everyone in a party uses the same Jellyfin server. Version 10.11 is only known to
+build: nobody tried it yet.
 
 ## On the desktop, with mpv
 

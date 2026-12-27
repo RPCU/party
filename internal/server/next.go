@@ -71,7 +71,7 @@ func (s *Server) after(ctx context.Context, st room.State) (room.Media, error) {
 		people = append(people, m.User)
 	}
 	for _, user := range people {
-		a, err := s.films.Client.Account(ctx, s.cfg.Issuer, user)
+		a, err := s.films.Account(ctx, user)
 		if errors.Is(err, jellyfin.ErrNone) {
 			continue // never signed in to Jellyfin
 		}

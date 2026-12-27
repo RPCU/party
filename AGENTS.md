@@ -15,7 +15,7 @@
 
 ```sh
 devenv shell -- bash -c 'gofumpt -l . && go vet ./... && go test -race ./...'
-devenv shell -- dotnet build jellyfin-bridge -c Release
+devenv shell -- dotnet build jellyfin-bridge -c Release # and -p:JellyfinVersion=10.11.11
 ```
 
 Timing can't be judged by the tests alone: open two browsers with the cookie
@@ -38,6 +38,11 @@ minute of a video.
   which asks for a film without a sign-in unless its source is remote.
 - The bridge answers 404 without its key, and matches accounts by sign-in link
   (issuer + subject), never by name: names can be chosen.
+- `Supervisor.Account` finds someone's Jellyfin account: the shared sign-in first,
+  then the one linked with a Quick Connect code. RPCU itself runs with `openid`.
+- People who sign in with Jellyfin have the subject `jellyfin:<id>`; the provider may
+  not use that prefix. A code is only for the browser and the person that asked, and
+  the token Jellyfin gives for it is ended at once, never kept.
 - The plugin is built against one Jellyfin version: rebuild it with each upgrade,
   before Jellyfin itself is upgraded.
 - In Jellyfin, "resume" sometimes needs saying twice (the second one stops

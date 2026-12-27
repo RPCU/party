@@ -68,8 +68,8 @@ type Group struct {
 
 // Client talks to the RPCU Party Bridge plugin.
 type Client struct {
-	base, key string
-	http      *http.Client
+	root, base, key string
+	http            *http.Client
 }
 
 // NewClient returns nil without an address and a key.
@@ -77,7 +77,7 @@ func NewClient(base, key string) *Client {
 	if base == "" || key == "" {
 		return nil
 	}
-	return &Client{base: base + "/PartyBridge/", key: key, http: &http.Client{Timeout: 6 * time.Second}}
+	return &Client{root: base, base: base + "/PartyBridge/", key: key, http: &http.Client{Timeout: 6 * time.Second}}
 }
 
 func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
@@ -111,11 +111,22 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 	return json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(out)
 }
 
-// Account finds who signed in to Jellyfin with the same RPCU account.
+// Account finds who signed in to Jellyfin with the same account at the provider.
 func (c *Client) Account(ctx context.Context, issuer, subject string) (Account, error) {
 	var a Account
 	err := c.call(ctx, http.MethodGet, "Account?"+url.Values{"issuer": {issuer}, "subject": {subject}}.Encode(), nil, &a)
 	return a, err
+}
+
+// User tells an account's name today, and whether it still works. ErrNone comes
+// from a bridge too old to know.
+func (c *Client) User(ctx context.Context, id string) (Account, bool, error) {
+	var u struct {
+		Name  string
+		Works bool
+	}
+	err := c.call(ctx, http.MethodGet, "Users/"+url.PathEscape(id), nil, &u)
+	return Account{ID: id, Name: u.Name}, u.Works, err
 }
 
 // Devices lists someone's open apps.

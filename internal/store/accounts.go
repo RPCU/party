@@ -3,6 +3,8 @@ package store
 import (
 	"maps"
 	"time"
+
+	"github.com/RPCU/party/internal/jellyfin"
 )
 
 const (
@@ -123,4 +125,40 @@ func (s *Store) tidy() {
 	maps.DeleteFunc(s.accounts, func(subject string, a *account) bool {
 		return !linked[subject] && time.Since(a.SignedIn) > trust
 	})
+	// A link stays however long its owner is away. A sign-in goes with its account.
+	maps.DeleteFunc(s.jellyfin, func(subject string, _ jellyfin.Account) bool {
+		return jellyfin.IsSubject(subject) && s.accounts[subject] == nil
+	})
+}
+
+// Jellyfin returns the Jellyfin account that someone linked or signs in with.
+func (s *Store) Jellyfin(subject string) (jellyfin.Account, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.jellyfin[subject]
+	return a, ok
+}
+
+// SetJellyfin links an account. Who proved last that it is theirs keeps it: it
+// returns the person who had it before, if any.
+func (s *Store) SetJellyfin(subject string, a jellyfin.Account) (before string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !jellyfin.IsSubject(subject) {
+		for other, x := range s.jellyfin {
+			if other != subject && !jellyfin.IsSubject(other) && x.ID == a.ID {
+				delete(s.jellyfin, other)
+				before = other
+			}
+		}
+	}
+	s.jellyfin[subject] = a
+	return before
+}
+
+// DropJellyfin forgets it.
+func (s *Store) DropJellyfin(subject string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.jellyfin, subject)
 }

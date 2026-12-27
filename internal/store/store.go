@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/RPCU/party/internal/discord"
+	"github.com/RPCU/party/internal/jellyfin"
 	"github.com/RPCU/party/internal/room"
 )
 
@@ -75,6 +76,8 @@ type file struct {
 	Accounts map[string]*account  `json:"accounts,omitempty"`
 	Ended    map[string]time.Time `json:"ended,omitempty"`
 	Posts    map[string]Post      `json:"posts,omitempty"` // by party
+	// Jellyfin has the accounts that people linked or sign in with, by subject.
+	Jellyfin map[string]jellyfin.Account `json:"jellyfin,omitempty"`
 }
 
 // Store is safe for concurrent use.
@@ -88,6 +91,7 @@ type Store struct {
 	accounts map[string]*account
 	ended    map[string]time.Time
 	posts    map[string]Post
+	jellyfin map[string]jellyfin.Account
 
 	written []byte
 	Changed func(id string, s room.State)
@@ -102,6 +106,7 @@ func Open(path string, changed func(string, room.State)) (*Store, error) {
 		accounts: map[string]*account{},
 		ended:    map[string]time.Time{},
 		posts:    map[string]Post{},
+		jellyfin: map[string]jellyfin.Account{},
 		Changed:  changed,
 	}
 	if path == "" {
@@ -130,6 +135,9 @@ func Open(path string, changed func(string, room.State)) (*Store, error) {
 	}
 	if f.Posts != nil {
 		s.posts = f.Posts
+	}
+	if f.Jellyfin != nil {
+		s.jellyfin = f.Jellyfin
 	}
 	for _, d := range s.devices {
 		if s.accounts[d.Who.Subject] == nil { // linked before accounts were checked
@@ -235,7 +243,7 @@ func (s *Store) Save() error {
 	})
 	s.devices = slices.DeleteFunc(s.devices, func(d Device) bool { return time.Since(d.Used) > tokenIdle })
 	s.tidy()
-	f.Devices, f.Accounts, f.Ended, f.Posts = s.devices, s.accounts, s.ended, s.posts
+	f.Devices, f.Accounts, f.Ended, f.Posts, f.Jellyfin = s.devices, s.accounts, s.ended, s.posts, s.jellyfin
 	for code, l := range s.links {
 		if time.Now().After(l.until) {
 			delete(s.links, code)

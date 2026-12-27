@@ -41,6 +41,7 @@ type Server struct {
 	hub     *hub
 	assets  map[string]asset
 	notice  *template.Template
+	signIn  *template.Template
 	// previewPage is the card.
 	previewPage *template.Template
 	csp         string
@@ -67,7 +68,7 @@ func New(cfg config.Config, log *slog.Logger, st *store.Store, a *auth.Auth, y *
 	s := &Server{cfg: cfg, log: log, store: st, auth: a, youtube: y, hub: newHub(), assets: map[string]asset{}}
 	st.Changed = s.changed
 	if c := jellyfin.NewClient(cfg.JellyfinURL, cfg.JellyfinKey); c != nil {
-		s.films = &jellyfin.Supervisor{Client: c, Issuer: cfg.Issuer, Log: log, Changed: s.seats}
+		s.films = &jellyfin.Supervisor{Client: c, Issuer: cfg.Issuer, Linked: st.Jellyfin, Log: log, Changed: s.seats}
 	}
 	if cfg.Discord != "" {
 		// Parties work without it: a wrong address must not stop them.
@@ -97,6 +98,9 @@ func New(cfg config.Config, log *slog.Logger, st *store.Store, a *auth.Auth, y *
 	s.csp = "default-src 'none'; script-src 'self' https://www.youtube.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; " +
 		"style-src 'self'; connect-src 'self'; img-src " + images + "; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 	if s.previewPage, err = template.ParseFS(web.FS, "card.html"); err != nil {
+		return nil, err
+	}
+	if s.signIn, err = template.ParseFS(web.FS, "signin.html"); err != nil {
 		return nil, err
 	}
 	s.notice, err = template.ParseFS(web.FS, "notice.html")
@@ -145,7 +149,10 @@ func (s *Server) Handler() http.Handler {
 		s.asset(w, r, r.PathValue("file"))
 	})
 	mux.HandleFunc("GET /auth/login", s.login)
+	mux.HandleFunc("GET /auth/openid", s.openID)
 	mux.HandleFunc("GET /auth/callback", s.callback)
+	mux.HandleFunc("POST /auth/jellyfin", s.askSignIn)
+	mux.HandleFunc("POST /auth/jellyfin/check", s.checkSignIn)
 	mux.HandleFunc("GET /auth/signed-out", s.signedOut)
 	mux.HandleFunc("POST /auth/logout", s.logout)
 
@@ -163,6 +170,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/parties/{id}", s.private(s.end))
 	mux.HandleFunc("GET /api/films", s.private(s.search))
 	mux.HandleFunc("GET /api/watching", s.private(s.watching))
+	mux.HandleFunc("POST /api/jellyfin", s.browser(s.askLink))
+	mux.HandleFunc("POST /api/jellyfin/check", s.browser(s.checkLink))
+	mux.HandleFunc("DELETE /api/jellyfin", s.browser(s.dropLink))
 
 	// A program asks for a code, its owner approves it here, the program gets a token.
 	mux.HandleFunc("POST /api/link", s.newLink)
@@ -187,7 +197,7 @@ func (s *Server) checkAccounts(ctx context.Context) {
 		case <-tick.C:
 		}
 		for _, c := range s.store.Checks() {
-			next, err := s.auth.Refresh(ctx, c.Refresh)
+			next, err := s.confirm(ctx, c)
 			switch {
 			case err == nil:
 				s.store.Confirm(c, next)
@@ -237,7 +247,7 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request, name string) {
 func (s *Server) who(r *http.Request) (store.Person, bool) {
 	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		d, ok := s.store.Token(token)
-		return d.Who, ok
+		return d.Who, ok && (s.auth == nil || s.auth.Allowed(d.Who.Subject))
 	}
 	if s.auth == nil {
 		name := r.URL.Query().Get("as")
@@ -299,16 +309,30 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
+	next := auth.Local(r.URL.Query().Get("next"))
+	if s.cfg.HasJellyfin() {
+		s.showSignIn(w, next)
+		return
+	}
+	s.openID(w, r)
+}
+
+// openID sends the browser to the provider.
+func (s *Server) openID(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil || !s.cfg.HasOpenID() {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
 	next := r.URL.Query().Get("next")
 	if err := s.auth.Login(w, r, next); err != nil {
 		s.log.Warn("start sign-in", "error", err)
-		n := notice{"Sign-in is unavailable", "The RPCU login server did not answer. Try again in a minute.", "Try again", next}
+		n := notice{"Sign-in is unavailable", "The login server did not answer. Try again in a minute.", "Try again", next}
 		s.showNotice(w, http.StatusBadGateway, n)
 	}
 }
 
 func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
-	if s.auth == nil {
+	if s.auth == nil || !s.cfg.HasOpenID() {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}

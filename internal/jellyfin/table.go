@@ -43,6 +43,7 @@ type Seat struct {
 	retry   time.Time
 	asked   string // the film that denied is about
 	denied  bool   // the account can't see it
+	changed int    // how often the account was changed
 }
 
 type table struct {
@@ -65,12 +66,74 @@ type table struct {
 type Supervisor struct {
 	Client *Client
 	Issuer string
+	// Linked is the account someone linked with a code, or signs in with.
+	Linked func(user string) (Account, bool)
 	Log    *slog.Logger
 	// Changed is called when a party's seats changed.
 	Changed func(party string, seats []Seat)
 
 	mu     sync.Mutex
 	tables map[string]*table
+}
+
+// Account finds someone's Jellyfin account: by the sign-in they share, or else
+// the one they linked. ErrNoAccount if there is none.
+func (s *Supervisor) Account(ctx context.Context, user string) (Account, error) {
+	if !IsSubject(user) {
+		if a, err := s.Client.Account(ctx, s.Issuer, user); !errors.Is(err, ErrNone) {
+			return a, err
+		}
+	}
+	if s.Linked == nil {
+		return Account{}, ErrNoAccount
+	}
+	known, ok := s.Linked(user)
+	if !ok {
+		return Account{}, ErrNoAccount
+	}
+	a, works, err := s.Client.User(ctx, known.ID)
+	switch {
+	case errors.Is(err, ErrNone):
+		return known, nil
+	case err != nil:
+		return Account{}, err
+	case !works:
+		return Account{}, ErrNoAccount
+	}
+	return a, nil
+}
+
+// Forget drops what is known of someone's Jellyfin account, once they changed it.
+// Their app leaves the party.
+func (s *Supervisor) Forget(ctx context.Context, user string) {
+	s.mu.Lock()
+	tables := make(map[string]*table, len(s.tables))
+	for id, t := range s.tables {
+		tables[id] = t
+	}
+	s.mu.Unlock()
+	for id, t := range tables {
+		t.mu.Lock()
+		group, session, found := t.group, "", false
+		for _, x := range t.seats {
+			if x.User != user {
+				continue
+			}
+			if found = true; x.Status == "joined" {
+				session = x.session
+			}
+			*x = Seat{User: x.User, Name: x.Name, Status: "none", changed: x.changed + 1}
+		}
+		t.mu.Unlock()
+		if group != "" && session != "" {
+			if err := s.Client.do(ctx, group, session, "leave", "", 0); err != nil {
+				s.Log.Warn("leave the Jellyfin group", "error", err)
+			}
+		}
+		if found {
+			s.Changed(id, t.list())
+		}
+	}
 }
 
 // Run looks at the parties every second until ctx ends.
@@ -260,7 +323,7 @@ func (s *Supervisor) look(ctx context.Context, t *table, film string) {
 				if time.Now().Before(seat.retry) {
 					return
 				}
-				a, err := s.Client.Account(ctx, s.Issuer, seat.User)
+				a, err := s.Account(ctx, seat.User)
 				if err != nil {
 					t.mu.Lock()
 					defer t.mu.Unlock()
@@ -288,6 +351,9 @@ func (s *Supervisor) look(ctx context.Context, t *table, film string) {
 			t.mu.Lock()
 			defer t.mu.Unlock()
 			x := t.seat(seat.User, seat.Name)
+			if x.changed != seat.changed { // this is about their account of before
+				return
+			}
 			x.account, x.login, x.Devices = account, login, devices
 			if x.Status == "account" {
 				x.Status = "none"

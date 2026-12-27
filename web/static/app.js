@@ -1,4 +1,5 @@
 import { Clock, Player, position } from './sync.js'
+import { quick } from './quick.js'
 
 const $ = id => document.getElementById(id)
 const main = $('main')
@@ -41,7 +42,7 @@ async function api(method, path, body) {
   const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) })
   const data = await res.json().catch(() => ({}))
   if (res.status === 401) location.assign(`/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`)
-  if (!res.ok) throw Object.assign(new Error(data.error || 'RPCU Party did not answer. Try again.'), { status: res.status })
+  if (!res.ok) throw Object.assign(new Error(data.error || 'RPCU Party did not answer. Try again.'), { status: res.status, link: data.link })
   return data
 }
 const attempt = f => async (...a) => { try { return await f(...a) } catch (e) { toast(e.message, true) } }
@@ -103,6 +104,35 @@ async function endParty(id, name) {
   return true
 }
 
+// linkJellyfin asks for a code and waits until it was typed in Jellyfin.
+async function linkJellyfin() {
+  const box = h('div', { className: 'quick' }, h('p', {}, 'Asking Jellyfin for a code…'))
+  const cancel = h('button', { className: 'btn quiet', type: 'button', onclick: () => dialog.close() }, 'Cancel')
+  const dialog = h('dialog', { className: 'door', onclose: () => dialog.remove() }, h('h2', {}, 'Link your Jellyfin account'), box, cancel)
+  document.body.append(dialog)
+  dialog.showModal()
+  try {
+    const done = await quick(box, '/api/jellyfin', me.jellyfinUrl, {}, () => dialog.open)
+    if (!done) return false
+    me.linked = done.name
+    dialog.close()
+    toast(`Linked to ${done.name} in Jellyfin.`)
+    return true
+  } catch (e) {
+    box.replaceChildren(h('p', { role: 'alert' }, e.message))
+    cancel.textContent = 'Close'
+    return false
+  }
+}
+
+// noAccount says that nothing tells which Jellyfin account is yours, and what helps.
+const noAccount = then => [
+  h('p', { className: 'hint' }, "RPCU Party doesn't know your Jellyfin account yet. Sign in to Jellyfin with the account you use here, or link it with a code."),
+  h('div', { className: 'choices' },
+    h('button', { className: 'btn primary', type: 'button', onclick: attempt(async () => { if (await linkJellyfin()) then?.() }) }, 'Link my Jellyfin'),
+    h('a', { className: 'btn', href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin in a tab')),
+]
+
 // finder is the one box to choose with: a YouTube link, or a film's name.
 function finder(label, pick) {
   const found = h('div', { className: 'list', hidden: true })
@@ -135,7 +165,8 @@ function finder(label, pick) {
       if (!r.found.length) found.replaceChildren(h('p', { className: 'hint' }, 'Nothing in Jellyfin has this name.'))
     } catch (e) {
       if (turn !== last) return
-      found.replaceChildren(h('p', { className: 'hint' }, e.message, ' ', e.status === 409 && h('a', { href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin')))
+      if (e.link) found.replaceChildren(...noAccount(() => show(query)))
+      else found.replaceChildren(h('p', { className: 'hint' }, e.message))
     }
     found.hidden = false
   }
@@ -152,7 +183,13 @@ function finder(label, pick) {
       const t = input.value.trim()
       if (!isLink(t) && me.jellyfin && t && !t.includes('://')) return show({ q: t })
       button.disabled = true
-      await attempt(choose)({ link: t })
+      await attempt(async () => {
+        try { await choose({ link: t }) } catch (err) {
+          if (!err.link) throw err
+          found.replaceChildren(...noAccount(() => { found.hidden = true }))
+          found.hidden = false
+        }
+      })()
       button.disabled = false
     },
   }, input, button), found)
@@ -212,6 +249,12 @@ function home() {
       h('span', { className: 'txt' }, h('b', {}, p.name), h('small', {}, p.media ? p.media.title : 'Nothing playing yet')),
       p.people.length ? h('span', { className: 'pill good' }, `${p.people.length} here`) : h('span', { className: 'pill' }, 'Empty')),
       p.mine && h('button', { className: 'icon-btn delete', type: 'button', title: 'End this party', 'aria-label': `End ${p.name}`, onclick: attempt(async () => { if (await endParty(p.id, p.name)) home() }) }, icon('x'))))),
+    ...(me.linked ? [
+      h('h2', { className: 'section' }, 'Jellyfin account'),
+      h('div', { className: 'list' }, h('div', { className: 'row' },
+        h('span', { className: 'txt' }, h('b', {}, me.linked), h('small', {}, 'Linked with a code')),
+        h('button', { className: 'btn quiet', type: 'button', onclick: attempt(async () => { me = await api('DELETE', '/api/jellyfin'); home() }) }, 'Unlink'))),
+    ] : []),
     ...(me.devices.length ? [
       h('h2', { className: 'section' }, 'Linked programs'),
       h('div', { className: 'list' }, me.devices.map(d => h('div', { className: 'row' },
@@ -524,7 +567,6 @@ class Party {
     this.filmKey = key
     const text = {
       none: mine.open.length ? 'Choose where you watch. The film opens there by itself.' : 'Open Jellyfin on your TV, phone or computer: it shows up here.',
-      account: 'Sign in to Jellyfin once with your RPCU account, then come back here.',
       waiting: `Open Jellyfin on ${mine.want}: it joins by itself.`,
       open: 'Joining…', joined: 'You are in. Play, pause and jump here or in your app, it is the same for everyone.',
       left: 'You left from your app. Choose it again to come back.',
@@ -535,13 +577,13 @@ class Party {
     const open = mine.open.filter(d => !names.has(d.name) && names.add(d.name))
     swap(this.ui.stage, h('div', { className: 'film' }, h('img', { src: m.art, alt: '' }), h('div', {},
       h('h2', {}, 'Where do you watch?'),
-      h('p', { className: 'hint' }, text),
-      h('div', { className: 'choices' },
-        mine.status !== 'account' && [
+      mine.status === 'account' ? noAccount() : [
+        h('p', { className: 'hint' }, text),
+        h('div', { className: 'choices' },
           open.map(d => button(d.name, `${d.name} (${d.app})`)),
           mine.want && !names.has(mine.want) ? button(mine.want, mine.want) : null,
-        ].flat(),
-        h('a', { className: mine.status === 'account' ? 'btn primary' : 'btn', href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin in a tab')))))
+          h('a', { className: 'btn', href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin in a tab')),
+      ])))
   }
 
   draw() {

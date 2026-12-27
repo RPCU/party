@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sign in · RPCU Party</title>
+    <link rel="icon" href="/static/favicon.png">
+    <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/theme.js"></script>
+    <script src="/static/signin.js" type="module"></script>
+  </head>
+  <body>
+    <main class="notice" id="signin" data-next="{{.Next}}" data-jellyfin="{{.Jellyfin}}">
+      <img src="/static/app-icon.png" alt="" width="72" height="72">
+      <h1>Watch or listen together</h1>
+      <div class="quick" id="quick"><p>Sign in with your Jellyfin account.</p></div>
+      <button class="btn primary" id="jellyfin" type="button">Sign in with Jellyfin</button>
+      {{- if .OpenID}}
+      <a class="btn" id="openid" href="/auth/openid?next={{.Next}}">Sign in another way</a>
+      {{- end}}
+      <noscript><p>This page needs JavaScript.</p></noscript>
+    </main>
+  </body>
+</html>

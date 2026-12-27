@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) mine(ctx context.Context, p store.Person) ([]jellyfin.Watched, error) {
-	a, err := s.films.Client.Account(ctx, s.cfg.Issuer, p.Subject)
+	a, err := s.films.Account(ctx, p.Subject)
 	if err != nil {
 		return nil, err
 	}

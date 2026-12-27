@@ -2,7 +2,9 @@ using System.ComponentModel.DataAnnotations;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Jellyfin.Data;
 using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -19,6 +21,9 @@ namespace PartyBridge;
 
 /// <summary>Someone's Jellyfin account.</summary>
 public record Account(Guid Id, string Name);
+
+/// <summary>Whether an account can still be used, and its name today.</summary>
+public record State(string Name, bool Works);
 
 /// <summary>An open app.</summary>
 public record Device(string Id, string App, string Name, Guid? Playing, long? Position, bool Paused);
@@ -99,6 +104,12 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
 
         static string Text(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : string.Empty;
     }
+
+    /// <summary>One account. An older bridge answers 404 here, so a deleted account doesn't.</summary>
+    [HttpGet("Users/{id:guid}")]
+    public State GetState(Guid id) => users.GetUserById(id) is { } user
+        ? new State(user.Username, !user.HasPermission(PermissionKind.IsDisabled))
+        : new State(string.Empty, false);
 
     /// <summary>The apps someone has open.</summary>
     [HttpGet("Devices")]
