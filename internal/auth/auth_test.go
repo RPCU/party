@@ -71,7 +71,8 @@ func idp(t *testing.T, claims map[string]any) *Auth {
 			}
 		}
 		b, _ := json.Marshal(c)
-		json.NewEncoder(w).Encode(map[string]string{"id_token": "e30." + base64.RawURLEncoding.EncodeToString(b) + ".sig", "access_token": "at", "refresh_token": "rt1"})
+		json.NewEncoder(w).
+			Encode(map[string]string{"id_token": "e30." + base64.RawURLEncoding.EncodeToString(b) + ".sig", "access_token": "at", "refresh_token": "rt1"})
 	})
 	a, err := New(
 		config.Config{PublicURL: "https://app.test", Issuer: srv.URL, ClientID: "client", ClientSecret: "secret"},

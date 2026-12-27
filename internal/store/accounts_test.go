@@ -105,7 +105,11 @@ func TestSignedOutStaysOut(t *testing.T) {
 // Programs linked by an older version keep working for a while.
 func TestOlderFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "party.json")
-	old := `{"parties":[],"devices":[{"id":"d","hash":"` + hash("party_x") + `","name":"n","who":{"sub":"u1"},"used":"` + time.Now().Format(time.RFC3339) + `"}]}`
+	old := `{"parties":[],"devices":[{"id":"d","hash":"` + hash(
+		"party_x",
+	) + `","name":"n","who":{"sub":"u1"},"used":"` + time.Now().
+		Format(time.RFC3339) +
+		`"}]}`
 	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
