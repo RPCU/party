@@ -43,6 +43,8 @@ type Seat struct {
 	session string
 	tries   int
 	retry   time.Time
+	asked   string // the film that denied is about
+	denied  bool   // the account can't see it
 }
 
 type table struct {
@@ -132,7 +134,7 @@ func (s *Supervisor) Tick(ctx context.Context, parties map[string]*room.Room) {
 			before := t.list()
 			if film {
 				s.sit(t, st)
-				s.look(ctx, t)
+				s.look(ctx, t, st.Media.ID)
 				s.play(ctx, t, st)
 			} else {
 				s.stop(ctx, t)
@@ -182,7 +184,7 @@ func (s *Supervisor) Choose(ctx context.Context, id string, r *room.Room, user, 
 	if seat.Status == "joined" && seat.Want != want {
 		session = seat.session
 	}
-	seat.Want, seat.Status, seat.tries, seat.retry = want, "none", 0, time.Time{}
+	seat.Want, seat.Status, seat.tries, seat.retry, seat.asked = want, "none", 0, time.Time{}, ""
 	if want != "" {
 		seat.Status = "waiting"
 	}
@@ -193,7 +195,36 @@ func (s *Supervisor) Choose(ctx context.Context, id string, r *room.Room, user, 
 			s.Log.Warn("leave the Jellyfin group", "error", err)
 		}
 	}
+	if want != "" {
+		s.elsewhere(id, user)
+	}
 	s.Changed(id, t.list())
+}
+
+// elsewhere gives up someone's seats in other parties, left without a word: two
+// parties would take the app from each other for ever.
+func (s *Supervisor) elsewhere(id, user string) {
+	s.mu.Lock()
+	others := map[string]*table{}
+	for k, t := range s.tables {
+		if k != id {
+			others[k] = t
+		}
+	}
+	s.mu.Unlock()
+	for k, t := range others {
+		moved := false
+		t.mu.Lock()
+		for _, x := range t.seats {
+			if x.User == user && x.Want != "" {
+				x.Want, x.Status, x.session, x.Device, moved = "", "left", "", "", true
+			}
+		}
+		t.mu.Unlock()
+		if moved {
+			s.Changed(k, t.list())
+		}
+	}
 }
 
 func (t *table) seat(user, name string) *Seat {
@@ -220,8 +251,9 @@ func (s *Supervisor) sit(t *table, st room.State) {
 	t.seats = slices.DeleteFunc(t.seats, func(x *Seat) bool { return !here[x.User] && x.Status != "joined" })
 }
 
-// look finds everyone's open apps and the one they want.
-func (s *Supervisor) look(ctx context.Context, t *table) {
+// look finds everyone's open apps and the one they want, and who can't see the
+// film: Jellyfin plays nothing in a group that has one of them.
+func (s *Supervisor) look(ctx context.Context, t *table, film string) {
 	var wg sync.WaitGroup
 	for _, seat := range t.list() {
 		wg.Go(func() {
@@ -247,6 +279,14 @@ func (s *Supervisor) look(ctx context.Context, t *table) {
 			if err != nil {
 				return // Jellyfin restarts: keep what is known
 			}
+			denied := seat.denied
+			if seat.Want != "" && seat.asked != film {
+				if _, err = s.Client.Item(ctx, account, film); err != nil && !errors.Is(err, ErrNone) {
+					return
+				}
+				denied = err != nil
+				s.bar(ctx, t, seat.User, film, denied)
+			}
 			t.mu.Lock()
 			defer t.mu.Unlock()
 			x := t.seat(seat.User, seat.Name)
@@ -258,6 +298,10 @@ func (s *Supervisor) look(ctx context.Context, t *table) {
 				}
 			}
 			if x.Want == "" {
+				return
+			}
+			if denied {
+				x.session, x.Device, x.Status = "", "", "denied"
 				return
 			}
 			var pick *Device
@@ -276,6 +320,27 @@ func (s *Supervisor) look(ctx context.Context, t *table) {
 		})
 	}
 	wg.Wait()
+}
+
+// bar notes whether someone can't see a film. Their app leaves the group then.
+func (s *Supervisor) bar(ctx context.Context, t *table, user, film string, denied bool) {
+	t.mu.Lock()
+	group, session := t.group, ""
+	for _, x := range t.seats {
+		if x.User == user {
+			x.asked, x.denied = film, denied
+			if denied && x.Status == "joined" {
+				session = x.session
+			}
+		}
+	}
+	t.mu.Unlock()
+	if group != "" && session != "" {
+		_ = s.Client.do(ctx, group, session, "pause", "", 0) // or it plays the last film on
+		if err := s.Client.do(ctx, group, session, "leave", "", 0); err != nil {
+			s.Log.Warn("leave the Jellyfin group", "error", err)
+		}
+	}
 }
 
 // play makes the group, fills it and follows it.
@@ -300,7 +365,7 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 				first = x.session
 			}
 			open = append(open, x)
-		} else {
+		} else if x.Status != "denied" {
 			ready = false
 		}
 	}
@@ -466,6 +531,11 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 
 	switch g.State {
 	case "Playing":
+		if !push.IsZero() && now.After(push) { // it worked: the next wait is another one
+			t.mu.Lock()
+			t.push = time.Time{}
+			t.mu.Unlock()
+		}
 		t.room.Sync(rev, true, true, position)
 	case "Paused":
 		if st.Playing && now.Before(push) {

@@ -23,6 +23,7 @@ type bridge struct {
 	in     []string
 	state  string
 	denied map[string]bool
+	hidden map[string]bool // account and film
 	log    []string
 	groups int
 }
@@ -35,6 +36,12 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "Account" && q.Get("subject") != "stranger":
 		json.NewEncoder(w).Encode(Account{ID: q.Get("subject"), Name: q.Get("subject")})
+	case path == "Items":
+		list := []Found{}
+		if !b.hidden[q.Get("user")+" "+q.Get("item")] {
+			list = append(list, Found{ID: q.Get("item"), Type: "Movie"})
+		}
+		json.NewEncoder(w).Encode(list)
 	case path == "Devices":
 		list := []Device{}
 		if u := q.Get("user"); b.open[u] {
@@ -83,7 +90,7 @@ func (b *bridge) did(what string) bool {
 
 func setup(t *testing.T) (*bridge, *Supervisor, *room.Room, func(string)) {
 	t.Helper()
-	b := &bridge{open: map[string]bool{"a": true, "b": true}, denied: map[string]bool{}}
+	b := &bridge{open: map[string]bool{"a": true, "b": true}, denied: map[string]bool{}, hidden: map[string]bool{}}
 	srv := httptest.NewServer(b)
 	t.Cleanup(srv.Close)
 	s := &Supervisor{Client: NewClient(srv.URL, "k"), Issuer: "i", Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Changed: func(string, []Seat) {}}
@@ -252,5 +259,57 @@ func TestNextEpisodeDoesNotWaitForThoseWithoutAnApp(t *testing.T) {
 	look("joined none")
 	if !b.did("play a") {
 		t.Fatalf("the next one waits for B: %v", b.log)
+	}
+}
+
+func TestWhoCantSeeTheFilmDoesNotStopTheOthers(t *testing.T) {
+	b, s, r, look := setup(t)
+	b.set(func() { b.hidden["a g"] = true })
+	if _, err := r.Add("b", "B", room.Media{Kind: "jellyfin", ID: "g", Length: 6000}); err != nil {
+		t.Fatal(err)
+	}
+	s.Choose(t.Context(), "p", r, "a", "A", Any)
+	s.Choose(t.Context(), "p", r, "b", "B", Any)
+	look("joined joined")
+	b.set(func() { b.log = nil })
+	if err := r.Next("b", r.State().Rev, false); err != nil {
+		t.Fatal(err)
+	}
+	look("denied joined")
+	if !b.did("leave a") || !b.did("play b") || b.groups != 1 {
+		t.Fatalf("%v", b.log)
+	}
+	if err := r.Start("a", room.Media{Kind: "jellyfin", ID: "f", Length: 6000}); err != nil {
+		t.Fatal(err)
+	}
+	look("joined joined") // the next one is for everyone again
+}
+
+func TestAnAppIsInOnePartyOnly(t *testing.T) {
+	b, s, r, look := setup(t)
+	s.Choose(t.Context(), "p", r, "a", "A", Any)
+	look("joined none")
+	other := room.New("q", "Q", "a", time.Now, func(room.State) {})
+	s.Choose(t.Context(), "q", other, "a", "A", Any)
+	b.set(func() { b.log, b.in = nil, nil }) // Jellyfin moves it to the other group
+	look("left none")
+	if b.did("join a") || b.groups != 1 {
+		t.Fatalf("taken back: %v, %d groups", b.log, b.groups)
+	}
+}
+
+func TestPatienceForEveryWait(t *testing.T) {
+	b, s, r, look := setup(t)
+	s.Choose(t.Context(), "p", r, "a", "A", Any)
+	s.Choose(t.Context(), "p", r, "b", "B", Any)
+	look("joined joined")
+	b.set(func() { b.state = "Playing" })
+	look("joined joined")
+	s.tables["p"].push = time.Now().Add(-time.Minute) // play was pressed a while ago
+	look("joined joined")
+	b.set(func() { b.state = "Waiting" }) // someone's app loads
+	look("joined joined")
+	if b.did("resume a") || b.did("resume b") {
+		t.Fatal("nobody waits for it")
 	}
 }
