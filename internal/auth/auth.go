@@ -31,7 +31,7 @@ const (
 	loginCookie   = "__Host-party-login"
 	// Long, so that joining a party rarely starts with a sign-in.
 	sessionTTL = 14 * 24 * time.Hour
-	loginTTL   = 10 * time.Minute
+	loginTTL   = time.Hour // someone new makes an account first, and reads an email
 	clockSkew  = time.Minute
 )
 
@@ -227,21 +227,23 @@ func (a *audience) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, (*[]string)(a))
 }
 
-// Callback finishes the sign-in, starts the session and tells where to go.
+// Callback finishes the sign-in, starts the session and tells where to go. After
+// an error that is where to go once signed in: an invite link isn't lost.
 func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) (string, error) {
 	var l login
 	ok := a.open(r, loginCookie, &l) && time.Now().Before(l.Expires)
 	clearCookie(w, loginCookie)
+	next := Local(l.Next)
 	q := r.URL.Query()
 	if !ok || l.State == "" || subtle.ConstantTimeCompare([]byte(l.State), []byte(q.Get("state"))) != 1 {
-		return "/", errors.New("the sign-in expired or was started elsewhere")
+		return next, errors.New("the sign-in expired or was started elsewhere")
 	}
 	if e := q.Get("error"); e != "" {
-		return "/", fmt.Errorf("the provider refused: %.60q", e)
+		return next, fmt.Errorf("the provider refused: %.60q", e)
 	}
 	p, err := a.discover(r.Context())
 	if err != nil {
-		return "/", err
+		return next, err
 	}
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
@@ -251,7 +253,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) (string, error) 
 	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, p.Token, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "/", err
+		return next, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(url.QueryEscape(a.cfg.ClientID), url.QueryEscape(a.cfg.ClientSecret))
@@ -260,22 +262,22 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) (string, error) 
 		Access string `json:"access_token"`
 	}
 	if err := a.json(req, &tok); err != nil {
-		return "/", err
+		return next, err
 	}
 	c, err := a.check(tok.ID, l.Nonce)
 	if err != nil {
-		return "/", err
+		return next, err
 	}
 	if c.Name == "" || c.Username == "" {
 		if err := a.userInfo(r.Context(), p, tok.Access, &c); err != nil {
-			return "/", err
+			return next, err
 		}
 	}
 	u := User{
 		Subject: c.Subject, Name: cmpOr(c.Name, c.Username, "Someone"), Username: c.Username,
 		Expires: time.Now().Add(sessionTTL),
 	}
-	return Local(l.Next), a.seal(w, sessionCookie, u, sessionTTL)
+	return next, a.seal(w, sessionCookie, u, sessionTTL)
 }
 
 func (a *Auth) userInfo(ctx context.Context, p *provider, token string, c *claims) error {
