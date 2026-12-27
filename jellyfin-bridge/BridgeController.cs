@@ -115,6 +115,13 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
             return NotFound();
         }
 
+        // A search looks in the user's libraries only, but a query by id looks in all.
+        var named = series != Guid.Empty ? series : item;
+        if (named != Guid.Empty && library.GetItemById(named)?.IsVisibleStandalone(u) != true)
+        {
+            return Ok(Array.Empty<Found>());
+        }
+
         var query = new InternalItemsQuery(u) { Recursive = true, IsVirtualItem = false };
         if (series != Guid.Empty)
         {
