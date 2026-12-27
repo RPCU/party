@@ -297,11 +297,7 @@ func (s *Server) newLink(w http.ResponseWriter, r *http.Request) {
 	if !read(w, r, &in) {
 		return
 	}
-	code, secret, err := s.store.NewLink(short(in.Name, "A program", 40))
-	if err != nil {
-		fail(w, http.StatusTooManyRequests, "Too many programs are being linked. Try again in ten minutes.")
-		return
-	}
+	code, secret := s.store.NewLink(short(in.Name, "A program", 40))
 	reply(w, http.StatusOK, map[string]string{"code": code, "secret": secret, "url": s.cfg.PublicURL + "/link?code=" + code})
 }
 

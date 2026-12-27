@@ -45,10 +45,7 @@ func TestSurvivesARestart(t *testing.T) {
 func TestLinkADevice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "party.json")
 	s := open(t, path)
-	code, secret, err := s.NewLink("totoro")
-	if err != nil {
-		t.Fatal(err)
-	}
+	code, secret := s.NewLink("totoro")
 	if _, err := s.Claim(secret); !errors.Is(err, ErrPending) {
 		t.Fatalf("claimed before approval: %v", err)
 	}
@@ -86,5 +83,41 @@ func TestLinkADevice(t *testing.T) {
 	s.Unlink("u1", d.ID)
 	if _, ok := s.Token(token); ok {
 		t.Fatal("still linked")
+	}
+}
+
+func TestOnePersonCantTakeEveryParty(t *testing.T) {
+	s := open(t, "")
+	for range maxHosted {
+		if _, _, err := s.NewParty("P", "u1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.NewParty("P", "u1"); !errors.Is(err, ErrMany) {
+		t.Fatal(err)
+	}
+	if _, _, err := s.NewParty("P", "u2"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAskingForManyLinksKeepsNobodyOut(t *testing.T) {
+	s := open(t, "")
+	accepted, secret := s.NewLink("accepted")
+	if err := s.Approve(accepted, Person{Subject: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	for range maxLinks + 5 {
+		s.NewLink("noise")
+	}
+	if len(s.links) != maxLinks {
+		t.Fatalf("%d links", len(s.links))
+	}
+	code, _ := s.NewLink("mine")
+	if _, err := s.Link(code); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Claim(secret); err != nil {
+		t.Fatal("an accepted one was dropped")
 	}
 }

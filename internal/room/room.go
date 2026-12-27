@@ -189,6 +189,9 @@ func (r *Room) State() State {
 	return r.snapshot()
 }
 
+// Host is who made the party. It never changes.
+func (r *Room) Host() string { return r.s.Host }
+
 // Save is the party to write to disk, with the position of this moment.
 func (r *Room) Save() Saved {
 	r.mu.Lock()

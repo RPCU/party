@@ -22,8 +22,9 @@ import (
 const (
 	keep       = 48 * time.Hour // an empty party
 	maxParties = 500
+	maxHosted  = 20 // parties per person
 	linkTTL    = 10 * time.Minute
-	maxLinks   = 200
+	maxLinks   = 5000
 	maxDevices = 10 // per person
 	tokenIdle  = 180 * 24 * time.Hour
 )
@@ -31,6 +32,7 @@ const (
 // Errors.
 var (
 	ErrFull    = errors.New("too many parties are open")
+	ErrMany    = errors.New("this person has too many parties")
 	ErrNoLink  = errors.New("this code is wrong or too old")
 	ErrPending = errors.New("not approved yet")
 )
@@ -106,6 +108,15 @@ func (s *Store) NewParty(name, host string) (*room.Room, string, error) {
 	defer s.mu.Unlock()
 	if len(s.rooms) >= maxParties {
 		return nil, "", ErrFull
+	}
+	hosted := 0
+	for _, r := range s.rooms {
+		if r.Host() == host {
+			hosted++
+		}
+	}
+	if hosted >= maxHosted {
+		return nil, "", ErrMany
 	}
 	id := rand.Text()[:16]
 	r := room.New(id, name, host, time.Now, s.tell(id))
@@ -192,16 +203,24 @@ func hash(secret string) string {
 }
 
 // NewLink starts linking a device: the person types or opens the code, the
-// device keeps the secret.
-func (s *Store) NewLink(name string) (code, secret string, err error) {
+// device keeps the secret. Anyone can ask, before any sign-in: of too many, the
+// oldest goes, first of those nobody accepted: asking a lot keeps no one out.
+func (s *Store) NewLink(name string) (code, secret string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.links) >= maxLinks {
-		return "", "", ErrFull
+		oldest := ""
+		for code, l := range s.links {
+			o := s.links[oldest]
+			if o == nil || (l.who == nil && o.who != nil) || ((l.who == nil) == (o.who == nil) && l.until.Before(o.until)) {
+				oldest = code
+			}
+		}
+		delete(s.links, oldest)
 	}
 	code, secret = rand.Text()[:8], rand.Text()+rand.Text()
 	s.links[code] = &link{secret: hash(secret), name: name, until: time.Now().Add(linkTTL)}
-	return code, secret, nil
+	return code, secret
 }
 
 // Link names the device that waits behind a code.
