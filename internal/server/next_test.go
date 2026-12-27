@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,8 +30,15 @@ func TestTheNextEpisodeQueuesItself(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if next := map[string]string{"e1": "e2", "e2": "e3"}[q.Get("after")]; next != "" {
-			out = append(out, jellyfin.Found{ID: next, Type: "Episode", Title: next})
+		switch {
+		case q.Get("search") == "Show": // another one has the same name
+			out = append(out, jellyfin.Found{ID: "other", Type: "Series", Title: "Show"}, jellyfin.Found{ID: "show", Type: "Series", Title: "Show"},
+				jellyfin.Found{ID: "show2", Type: "Series", Title: "Show Again"})
+		case q.Get("series") == "show": // specials come first, e1 is there twice
+			for id, title := range map[string]string{"x": "S00E01 Special", "e1": "S01E01 One", "e1b": "S01E01 One", "e2": "S01E02 Two", "e3": "S02E01 Three"} {
+				out = append(out, jellyfin.Found{ID: id, Type: "Episode", Title: title, By: "Show"})
+			}
+			slices.SortFunc(out, func(a, b jellyfin.Found) int { return strings.Compare(a.Title+a.ID, b.Title+b.ID) })
 		}
 		json.NewEncoder(w).Encode(out)
 	}))
@@ -59,7 +68,7 @@ func TestTheNextEpisodeQueuesItself(t *testing.T) {
 	}
 	add := func(id string) {
 		t.Helper()
-		if _, err := x.Add("demo-ann", "ann", room.Media{Kind: "jellyfin", ID: id, Title: id}); err != nil {
+		if _, err := x.Add("demo-ann", "ann", room.Media{Kind: "jellyfin", ID: id, Title: id, By: "Show"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -87,7 +96,7 @@ func TestTheNextEpisodeQueuesItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	look() // not again
-	add("e9")
+	add("e3")
 	next()
-	look() // the last one
+	look() // the last one: no special after it
 }

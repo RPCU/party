@@ -58,6 +58,7 @@ func (s *Server) suggest(ctx context.Context, now time.Time, done map[string]ask
 			if err == nil {
 				x.Suggest(st.Media.ID, next)
 			}
+			s.log.Info("next episode", "found", err == nil)
 		}
 		done[id] = asked{media: st.Media.ID}
 	}
@@ -77,7 +78,7 @@ func (s *Server) after(ctx context.Context, st room.State) (room.Media, error) {
 		if err != nil {
 			return room.Media{}, err
 		}
-		f, err := s.films.Client.After(ctx, a.ID, st.Media.ID)
+		f, err := s.films.Client.After(ctx, a.ID, st.Media.ID, st.Media.By)
 		if errors.Is(err, jellyfin.ErrNone) {
 			continue
 		}

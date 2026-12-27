@@ -106,24 +106,13 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         .Where(s => user != Guid.Empty && s.UserId == user && s.SessionControllers.Any(c => c.IsSessionActive))
         .Select(s => new Device(s.Id, s.Client, s.DeviceName, s.NowPlayingItem?.Id, s.PlayState?.PositionTicks, s.PlayState?.IsPaused ?? false));
 
-    /// <summary>Films and series someone may watch, the episodes of one series, one item, or the episode after one.</summary>
+    /// <summary>Films and series someone may watch, the episodes of one series, or one item.</summary>
     [HttpGet("Items")]
-    public ActionResult<IEnumerable<Found>> Items([FromQuery, Required] Guid user, [FromQuery] string? search, [FromQuery] Guid series, [FromQuery] Guid item, [FromQuery] Guid after)
+    public ActionResult<IEnumerable<Found>> Items([FromQuery, Required] Guid user, [FromQuery] string? search, [FromQuery] Guid series, [FromQuery] Guid item)
     {
         if (users.GetUserById(user) is not { } u)
         {
             return NotFound();
-        }
-
-        var before = after == Guid.Empty ? null : library.GetItemById(after) as Episode;
-        if (after != Guid.Empty)
-        {
-            if (before is null || before.SeriesId == Guid.Empty)
-            {
-                return Ok(Array.Empty<Found>());
-            }
-
-            series = before.SeriesId;
         }
 
         // A search looks in the user's libraries only, but a query by id looks in all.
@@ -160,15 +149,6 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         if (series != Guid.Empty)
         {
             found = found.OrderBy(i => i.ParentIndexNumber ?? 999).ThenBy(i => i.IndexNumber ?? 999);
-        }
-
-        if (before is not null)
-        {
-            // Not a second copy of the same one, nor the specials after the last season.
-            found = found.OfType<Episode>().SkipWhile(e => e.Id != after).Skip(1)
-                .Where(e => (e.ParentIndexNumber == 0) == (before.ParentIndexNumber == 0)
-                    && (e.ParentIndexNumber != before.ParentIndexNumber || e.IndexNumber is null || e.IndexNumber != before.IndexNumber))
-                .Take(1);
         }
 
         return Ok(found.Select(i => i is Episode e

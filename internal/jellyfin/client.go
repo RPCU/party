@@ -148,18 +148,40 @@ func (c *Client) Episodes(ctx context.Context, account, series string) ([]Found,
 	return f, err
 }
 
-// After finds the episode after one, if someone may watch it. ErrNone after the
-// last one, and for films.
-func (c *Client) After(ctx context.Context, account, id string) (Found, error) {
-	var f []Found
-	err := c.call(ctx, http.MethodGet, "Items?"+url.Values{"user": {account}, "after": {id}}.Encode(), nil, &f)
-	if err == nil && len(f) != 1 {
-		err = ErrNone
+// After finds the episode that follows id in the show, by the show's name, if
+// someone may watch it. ErrNone after the last one, and for films.
+func (c *Client) After(ctx context.Context, account, id, show string) (Found, error) {
+	if show == "" {
+		return Found{}, ErrNone
 	}
+	shows, err := c.Search(ctx, account, show)
 	if err != nil {
 		return Found{}, err
 	}
-	return f[0], nil
+	for _, x := range shows { // several can have this name: only one holds the episode
+		if x.Type != "Series" || !strings.EqualFold(x.Title, show) {
+			continue
+		}
+		list, err := c.Episodes(ctx, account, x.ID)
+		if err != nil {
+			return Found{}, err
+		}
+		at := slices.IndexFunc(list, func(f Found) bool { return same(f.ID, id) })
+		if at < 0 {
+			continue
+		}
+		number, _, _ := strings.Cut(list[at].Title, " ") // S01E02
+		for _, f := range list[at+1:] {
+			if !strings.HasPrefix(f.Title, number+" ") { // not a second copy
+				if strings.HasPrefix(f.Title, "S00") != strings.HasPrefix(number, "S00") {
+					break // the specials don't follow the last season
+				}
+				return f, nil
+			}
+		}
+		return Found{}, ErrNone
+	}
+	return Found{}, ErrNone
 }
 
 // Item finds one film or episode someone may watch.
