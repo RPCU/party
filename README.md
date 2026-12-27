@@ -84,6 +84,7 @@ A desktop program follows a party like a page does.
 4. `GET /api/parties/{id}/events?member=<random id>&device=<name>&plays=1` streams
    `state` events. `position` (s) is where the media is at `at` (ms, server time,
    `GET /api/time`), and time goes on while `running`.
+   A `beat` comes every 15 s: after 40 s of silence, connect again.
 5. When `rev` changes, load, then `POST /api/parties/{id}/do`
    `{"do":"ready","member":"…","rev":1,"ready":true,"length":212}`. Say
    `"ready":false` when it stalls. Other commands: `play`, `pause`, `seek`
