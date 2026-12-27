@@ -200,3 +200,16 @@ func TestEnd(t *testing.T) {
 		t.Fatalf("still there: %d", code)
 	}
 }
+
+func TestStartWithMore(t *testing.T) {
+	s := demo(t)
+	_, r := s.call("ann", "POST", "/api/parties", map[string]any{
+		"link": "https://youtu.be/dQw4w9WgXcQ", "play": true,
+		"then": []string{"https://music.youtube.com/watch?v=aaaaaaaaaaa", "nonsense", "https://music.youtube.com/watch?v=bbbbbbbbbbb"},
+	})
+	id, _ := r["id"].(string)
+	see, _ := s.join("ann", id, "member-ann")
+	see("both in order, playing", func(x room.State) bool {
+		return x.Playing && x.Media != nil && x.Media.ID == "dQw4w9WgXcQ" && len(x.Queue) == 2 && x.Queue[0].ID == "aaaaaaaaaaa" && x.Queue[1].ID == "bbbbbbbbbbb"
+	})
+}

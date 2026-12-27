@@ -68,6 +68,7 @@ func desktop(command string, args []string) error {
 	show := flags.Bool("print", false, "print the token instead of saving it (link)")
 	jsonOn := flags.Bool("json", false, "talk JSON on the output, read commands on the input (follow)")
 	at := flags.Float64("at", 0, "start from this second (start)")
+	play := flags.Bool("play", false, "play at once, without waiting for friends (start)")
 	late := flags.Bool("late", false, "with --json, say how far mpv is from the party (follow)")
 	volume := flags.Int("volume", -1, "mpv's volume at the start, 0 to 100 (follow)")
 	if err := flags.Parse(args); err != nil {
@@ -106,7 +107,7 @@ func desktop(command string, args []string) error {
 		fmt.Println(string(b))
 		return err
 	case "start":
-		id, err := c.Start(ctx, flags.Arg(0), *at)
+		id, err := c.Start(ctx, flags.Args(), *at, *play)
 		if err == nil {
 			fmt.Println(c.Base + "/p/" + id)
 		}

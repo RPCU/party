@@ -103,11 +103,11 @@ func (c *Client) Me(ctx context.Context) (json.RawMessage, error) {
 }
 
 // Start makes a party, from a position in link. link may be empty.
-func (c *Client) Start(ctx context.Context, link string, at float64) (string, error) {
+func (c *Client) Start(ctx context.Context, links []string, at float64, play bool) (string, error) {
 	var v struct{ ID string }
-	in := map[string]any{"position": at}
-	if link != "" {
-		in["link"] = link
+	in := map[string]any{"position": at, "play": play}
+	if len(links) > 0 {
+		in["link"], in["then"] = links[0], links[1:]
 	}
 	_, err := c.call(ctx, http.MethodPost, "/api/parties", in, &v)
 	return v.ID, err

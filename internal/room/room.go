@@ -408,6 +408,16 @@ func (r *Room) may(user string) error {
 // Play and the other commands take the user who gives them.
 func (r *Room) Play(user string) error { return r.set(user, true) }
 
+// Begin plays as soon as the first player has loaded, without a click.
+func (r *Room) Begin() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.s.Playing = r.s.Media != nil
+	if len(r.members) > 0 {
+		r.settle()
+	}
+}
+
 // Pause stops the media for everyone.
 func (r *Room) Pause(user string) error { return r.set(user, false) }
 

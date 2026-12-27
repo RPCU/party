@@ -309,3 +309,20 @@ func TestAddSeason(t *testing.T) {
 		}
 	})
 }
+
+func TestBegin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := party(t)
+		added(t)(r.Add("host", "A", video("x")))
+		r.Begin()
+		time.Sleep(5 * time.Second) // the player opens: nothing is missed
+		r.Join("a", "host", "A", "mpv", true)
+		if s := r.State(); s.Running || s.Position != 0 {
+			t.Fatalf("began without a player: %+v", s)
+		}
+		ok(t, r.Report("a", r.State().Rev, true))
+		if s := r.State(); !s.Running || s.Position != 0 {
+			t.Fatalf("did not begin: %+v", s)
+		}
+	})
+}

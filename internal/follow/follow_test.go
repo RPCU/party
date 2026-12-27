@@ -119,7 +119,7 @@ func TestFollow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := c.Start(t.Context(), "https://youtu.be/dQw4w9WgXcQ", 42)
+	id, err := c.Start(t.Context(), []string{"https://youtu.be/dQw4w9WgXcQ"}, 42, false)
 	if err != nil {
 		t.Fatal(err)
 	}
