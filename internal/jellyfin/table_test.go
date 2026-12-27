@@ -229,3 +229,28 @@ func TestEndedPartyLeavesJellyfin(t *testing.T) {
 		t.Fatalf("the app stayed: %v", b.log)
 	}
 }
+
+func TestNextEpisodeDoesNotWaitForThoseWithoutAnApp(t *testing.T) {
+	b, s, r, look := setup(t)
+	look("none none")
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	if _, err := r.Add("a", "A", room.Media{Kind: "jellyfin", ID: "g", Length: 6000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Control(t.Context(), "p", r, "resume", 0); err != nil {
+		t.Fatal(err)
+	}
+	look("joined none")
+	if !b.did("play a") {
+		t.Fatalf("not started: %v", b.log)
+	}
+	b.set(func() { b.log = nil })
+	if err := r.Next("a", r.State().Rev, false); err != nil {
+		t.Fatal(err)
+	}
+	look("joined none")
+	look("joined none")
+	if !b.did("play a") {
+		t.Fatalf("the next one waits for B: %v", b.log)
+	}
+}

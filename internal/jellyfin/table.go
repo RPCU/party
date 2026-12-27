@@ -283,7 +283,9 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 	t.mu.Lock()
 	if t.rev != st.Rev {
 		if t.group != "" {
-			t.loaded = time.Now()
+			// The party is under way: whoever has no app yet doesn't hold up
+			// the next episode.
+			t.loaded, t.pressed = time.Now(), true
 		}
 		t.rev, t.began, t.state, t.since = st.Rev, false, "", time.Now()
 		clear(t.seen)
@@ -436,9 +438,13 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 	}
 	waited := now.Sub(t.since)
 	push := t.push
+	on := "" // what the group's first app plays
 	// An app tells its position now and then: only a new one says something.
 	for _, x := range t.seats {
 		for _, d := range x.Devices {
+			if d.ID == session {
+				on = d.Playing
+			}
 			if d.ID != x.session || d.Position == nil || !same(d.Playing, st.Media.ID) {
 				continue
 			}
@@ -452,6 +458,11 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 		}
 	}
 	t.mu.Unlock()
+	// Someone pressed "next" in their app: the group is on the next episode.
+	if on != "" && len(st.Queue) > 0 && st.Queue[0].Kind == "jellyfin" && same(on, st.Queue[0].ID) && !same(on, st.Media.ID) {
+		_ = t.room.Next(st.Host, rev, false)
+		return
+	}
 
 	switch g.State {
 	case "Playing":
@@ -490,6 +501,9 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 func (s *Supervisor) stop(ctx context.Context, t *table) {
 	t.mu.Lock()
 	group := t.group
+	if group != "" {
+		t.pressed = true // under way already, see play
+	}
 	t.group, t.began, t.rev = "", false, -1
 	var sessions []string
 	for _, x := range t.seats {
