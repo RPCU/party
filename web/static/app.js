@@ -1,5 +1,6 @@
 import { Clock, Player, position } from './sync.js'
 import { quick } from './quick.js'
+import { Chat } from './chat.js'
 
 const $ = id => document.getElementById(id)
 const main = $('main')
@@ -19,7 +20,7 @@ function h(tag, props = {}, ...children) {
 const paths = {
   play: 'M7 4.5v15l12-7.5z', pause: 'M8 5v14M16 5v14', stop: 'M6 6h12v12H6z', next: 'M5 5l10 7-10 7zM19 5v14', up: 'M12 19V6M6 12l6-6 6 6',
   back: 'M4 12a8 8 0 108-8c-2.6 0-4.6 1-6.2 2.8M5.5 3v4h4', ahead: 'M20 12a8 8 0 11-8-8c2.6 0 4.6 1 6.2 2.8M18.5 3v4h-4', phone: 'M8 3h8a1.5 1.5 0 011.5 1.5v15A1.5 1.5 0 0116 21H8a1.5 1.5 0 01-1.5-1.5v-15A1.5 1.5 0 018 3zM11 18h2',
-  x: 'M6 6l12 12M18 6L6 18', pen: 'M4 20l1-4L16.5 4.5a2.1 2.1 0 013 3L8 19z', sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M6 6L4.5 4.5M19.5 19.5L18 18M18 6l1.5-1.5M4.5 19.5L6 18M12 8a4 4 0 100 8 4 4 0 000-8z',
+  chat: 'M5 5h14a1.5 1.5 0 011.5 1.5v9A1.5 1.5 0 0119 17h-7l-5 4v-4H5a1.5 1.5 0 01-1.5-1.5v-9A1.5 1.5 0 015 5z', x: 'M6 6l12 12M18 6L6 18', pen: 'M4 20l1-4L16.5 4.5a2.1 2.1 0 013 3L8 19z', sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M6 6L4.5 4.5M19.5 19.5L18 18M18 6l1.5-1.5M4.5 19.5L6 18M12 8a4 4 0 100 8 4 4 0 000-8z',
   moon: 'M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', small: 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5', sound: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9a4.5 4.5 0 010 6', link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1-1',
 }
 function icon(name) {
@@ -417,6 +418,9 @@ class Party {
     this.heard = Date.now()
     for (const kind of ['state', 'films', 'beat']) es.addEventListener(kind, () => { this.heard = Date.now() })
     es.addEventListener('films', e => { const before = this.films?.mine?.status; this.films = JSON.parse(e.data); this.remember(); this.draw(); if (this.films.mine?.status !== before) this.tracks() })
+    es.addEventListener('chat', e => this.chat.all(JSON.parse(e.data)))
+    es.addEventListener('say', e => this.chat.add(JSON.parse(e.data)))
+    es.addEventListener('unsay', e => this.chat.remove(JSON.parse(e.data).id))
     es.addEventListener('react', e => { const r = JSON.parse(e.data); this.fly(r.emoji, r.name) })
     es.onerror = async () => {
       if (this.over) return
@@ -475,6 +479,7 @@ class Party {
       ahead: h('button', { className: 'icon-btn jump', type: 'button', title: 'Ahead 10 seconds', 'aria-label': 'Ahead 10 seconds', onclick: () => this.jump(10) }, icon('ahead'), h('small', {}, '10')),
       react: h('div', { className: 'react', role: 'group', 'aria-label': 'React' }, reactions.map(e => h('button', { type: 'button', title: reactionNames[e], 'aria-label': reactionNames[e], onclick: () => this.act('react', { name: e }) }, e))),
       fly: h('div', { className: 'fly', 'aria-hidden': 'true' }),
+      chat: h('button', { className: 'btn', type: 'button', hidden: true, onclick: () => this.chat.show() }, icon('chat'), h('span', {}, 'Chat')),
       fix: h('button', { className: 'btn', type: 'button', hidden: true, title: 'Loads it again for you alone, where the party is', onclick: () => this.fix() }, 'Fix my player'),
       tracks: h('div', { className: 'tracks', hidden: true }),
       remote: h('button', { className: 'btn touch', type: 'button', hidden: true, onclick: () => this.remote() }, icon('phone'), 'Remote'),
@@ -503,7 +508,13 @@ class Party {
     u.bar = h('div', { className: 'bar' },
       h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.back, u.ahead, u.stop, u.next, u.vol, u.full),
       h('div', { className: 'seek' }, u.at, u.seek, u.length),
-      h('div', { className: 'under' }, u.react, u.fix, u.remote), u.tracks)
+      h('div', { className: 'under' }, u.react, u.chat, u.fix, u.remote), u.tracks)
+    this.chat = new Chat({
+      h, icon, me: me.id, host: () => this.s?.host === me.id, over: u.fly,
+      send: attempt((what, more) => this.send(what, more).then(() => true)),
+      unread: n => { u.unread = n; u.chat.lastChild.textContent = n ? `Chat (${n})` : 'Chat'; u.chat.classList.toggle('primary', n > 0); this.name() },
+      away: on => { u.chat.hidden = !on },
+    })
     u.shareRow = h('label', { className: 'check' }, u.shared, 'Everyone can control')
     u.openRow = h('label', { className: 'check', title: 'Everyone signed in sees this party on the home page, with who is in it, and can join' }, u.open, 'Open to everyone signed in')
     u.hereRow = h('label', { className: 'check' }, u.here, 'Play on this device')
@@ -513,7 +524,9 @@ class Party {
       h('div', {}, u.plan, u.notes, u.mine.box, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.fly, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
       h('div', { className: 'side' },
         h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.openRow, u.hereRow)),
+        this.chat.box,
         h('section', {}, h('h2', {}, 'Up next', u.clear), u.queue))))
+    this.chat.watch()
     const told = sessionStorage.getItem('announced')
     sessionStorage.removeItem('announced')
     if (told) toast(told === 'yes' ? 'The invite link is on Discord.' : "The invite couldn't be posted on Discord. Copy the link instead.", told !== 'yes')
@@ -595,7 +608,7 @@ class Party {
     el.addEventListener('animationend', () => el.remove())
     setTimeout(() => el.remove(), 5000)
     this.ui.fly.append(el)
-    while (this.ui.fly.children.length > 24) this.ui.fly.firstChild.remove()
+    while (this.ui.fly.children.length > 25) this.ui.fly.children[1].remove() // the first has the messages
   }
 
   jump(by) { return this.act('seek', { position: Math.max(0, position(this.s, this.clock.now()) + by) }) }
@@ -705,6 +718,7 @@ class Party {
     const kind = !m ? 'none' : m.kind === 'jellyfin' ? 'film' : this.here ? 'video' : 'remote'
     if (kind === this.shown) return
     this.shown = kind
+    this.chat.video(kind === 'video')
     for (const n of ['blocked', 'silent', 'broken']) this.note(n)
     const u = this.ui
     u.video.hidden = kind !== 'video'
@@ -803,12 +817,19 @@ class Party {
     look()
   })
 
+  // name is what the browser's tab says.
+  name() {
+    const { s, ui: { unread } } = this
+    if (s) document.title = `${unread ? `(${unread}) ` : ''}${s.media?.title ?? s.name} · RPCU Party`
+  }
+
   draw() {
     const { s, ui: u } = this
     if (!s) return
     const m = s.media, film = m?.kind === 'jellyfin'
     const mayControl = s.shared || s.host === me.id
-    document.title = m ? `${m.title} · RPCU Party` : `${s.name} · RPCU Party`
+    this.name()
+    this.chat.draw()
     u.title.textContent = s.name
     u.bar.hidden = !m
     u.end.hidden = u.rename.hidden = s.host !== me.id

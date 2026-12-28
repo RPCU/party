@@ -1156,7 +1156,8 @@ func (s *Supervisor) React(id, emoji, name string) {
 				if x.Status != "joined" || d.ID != x.session || !brief(d) {
 					continue
 				}
-				if err := s.Client.call(ctx, http.MethodPost, "Say", map[string]string{"Session": d.ID, "Text": strings.Join(words, "   ")}, nil); err != nil && !errors.Is(err, ErrNone) {
+				body := map[string]string{"Session": d.ID, "Text": strings.Join(words, "   ")}
+				if err := s.Client.call(ctx, http.MethodPost, "Say", body, nil); err != nil && !errors.Is(err, ErrNone) {
 					s.Log.Info("show a reaction in an app", "app", d.App, "error", err)
 				}
 			}

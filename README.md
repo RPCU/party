@@ -21,6 +21,8 @@ Watch or listen together, each in the app they like.
 - Reactions over the video, also in Jellyfin's web page, desktop and Android apps,
   and a remote with big buttons for a phone, with the audio and subtitles of your
   own Jellyfin app, kept for the next episodes.
+- A small chat, deleted with the party. If you want, messages also show over a
+  YouTube video on the page.
 - What you watched together, seen only by those who were there, with a button to
   continue with the same people.
 - A tickbox at the start posts the invite link in a Discord channel. The message

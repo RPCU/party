@@ -86,6 +86,11 @@ minute of a video.
 - `Seat.Health` and `Behind` come from what the app itself reported, never from
   Jellyfin's guess. Reports from before an app was helped don't count.
 - Reactions go through `stream.add`: `send` keeps only the latest event of a kind.
+- **The chat** (`server/chat.go`, `static/chat.js`) is in memory only: gone with the
+  party and after a restart. It must never reach the log, the history or Discord.
+  Everyone deletes their own messages, the host all. Show text with `textContent`.
+- Moonfin on Android TV gives `DisplayMessage` to Android's notifications, which a
+  TV doesn't show over a film: that is why it isn't in `brief`.
 - History (`store/history.go`) is only for those who took part. An evening has its
   own id: the party's id is an invitation and must not come out there.
 - Tracks are changed for the asker's own app only, and only listed when the app

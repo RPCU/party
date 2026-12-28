@@ -39,6 +39,7 @@ type Server struct {
 	discord poster               // nil without a webhook
 	posted  posted
 	hub     *hub
+	chat    talk
 	assets  map[string]asset
 	notice  *template.Template
 	signIn  *template.Template
@@ -133,6 +134,7 @@ func (s *Server) Run(ctx context.Context) {
 		if err := s.store.Save(); err != nil {
 			s.log.Error("save the parties", "error", err)
 		}
+		s.chat.keep(func(id string) bool { return s.store.Party(id) != nil })
 	}
 }
 

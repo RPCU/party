@@ -222,6 +222,29 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 .watching .btn { flex: none; }
 @media (max-width: 480px) { .watching .row { flex-wrap: wrap; } .watching .btn { width: 100%; } }
 
+/* Chat */
+.chat .log { display: grid; align-content: start; gap: 10px; height: 260px; margin: 0; padding: 12px; overflow-y: auto; overscroll-behavior: contain; list-style: none;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.chat .log:empty { height: auto; }
+.chat .log:empty::before { content: "Nobody wrote anything yet."; color: var(--dim); font-size: 13.5px; }
+.chat li { position: relative; min-width: 0; padding-right: 26px; font-size: 14px; line-height: 1.4; }
+.chat li p { overflow-wrap: anywhere; }
+.chat li b { font-weight: 600; font-size: 13px; }
+.chat li.me b { color: var(--primary); }
+.chat li time { margin-left: 6px; color: var(--dim); font-size: 12px; }
+.chat li .delete { position: absolute; top: -4px; right: -6px; width: 28px; height: 28px; opacity: 0; }
+.chat li:hover .delete, .chat li .delete:focus-visible { opacity: 1; }
+@media (pointer: coarse) { .chat li .delete { opacity: .6; } }
+.chat form { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.chat form .field { flex: 1; min-width: 0; }
+.chat .check { margin-top: 10px; }
+.fly .words { position: absolute; left: 16px; top: 16px; display: grid; justify-items: start; gap: 6px; max-width: min(420px, 60%); }
+.fly .words p { max-width: 100%; padding: 6px 12px; border-radius: 14px; background: rgb(4 9 22 / .72); color: #fff; font-size: 15px; overflow-wrap: anywhere; animation: words 7s forwards;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.stage.full .fly .words { left: 28px; top: 72px; }
+.stage.full .fly .words p { font-size: 18px; }
+@keyframes words { 0% { opacity: 0; } 4%, 90% { opacity: 1; } 100% { opacity: 0; } }
+
 /* Audio and subtitles, under the player */
 .stage .tracks { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); margin-top: 12px; }
 .stage .tracks .hint { grid-column: 1 / -1; margin: 0; }

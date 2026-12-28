@@ -264,6 +264,7 @@ func (s *Server) end(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.store.End(id)
 	s.hub.end(id)
+	s.chat.keep(func(id string) bool { return s.store.Party(id) != nil })
 	s.save()
 	s.me(w, r)
 }
@@ -292,6 +293,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if s.films != nil {
 		c.send("films", s.view(s.films.Seats(id), p.Subject))
 	}
+	s.chat.catchUp(id, func(all []line) { c.send("chat", all) })
 	s.hub.serve(w, r, c, func() bool { _, ok := s.who(r); return ok })
 	time.AfterFunc(comeback, func() {
 		if s.hub.drop(c) {
@@ -320,6 +322,8 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		Screen   string  `json:"screen"`
 		Starts   int64   `json:"starts"`
 		Index    int     `json:"index"`
+		Text     string  `json:"text"`
+		Line     int64   `json:"line"`
 	}
 	if !read(w, r, &in) {
 		return
@@ -412,6 +416,17 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 				s.films.React(id, in.Name, p.Name)
 			}
 		}
+	case "say":
+		text := words(in.Text)
+		if text == "" {
+			fail(w, http.StatusBadRequest, "Write something first.")
+			return
+		}
+		err = s.chat.say(id, p, text, time.Now(), func(l line) { s.hub.each(id, func(c *stream) { c.add("say", l) }) })
+	case "unsay":
+		err = s.chat.unsay(id, in.Line, p.Subject, st.Host == p.Subject, func() {
+			s.hub.each(id, func(c *stream) { c.add("unsay", map[string]int64{"id": in.Line}) })
+		})
 	case "fix":
 		out["now"] = film && s.films.Fix(id, x, p.Subject) && st.Running
 	case "track":
@@ -445,6 +460,10 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, out)
 	case errors.Is(err, room.ErrNotAllowed):
 		fail(w, http.StatusForbidden, "Only the host controls this party.")
+	case errors.Is(err, errFast):
+		fail(w, http.StatusTooManyRequests, "That was fast. Wait a few seconds.")
+	case errors.Is(err, errGone):
+		fail(w, http.StatusNotFound, "That message is gone already.")
 	case errors.Is(err, room.ErrFull):
 		fail(w, http.StatusConflict, "The queue is full.")
 	case errors.Is(err, room.ErrNothing):
