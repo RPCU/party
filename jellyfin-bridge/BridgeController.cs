@@ -243,6 +243,14 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         {
             case "join": groups.JoinGroup(s, new JoinGroupRequest(id), CancellationToken.None); break;
             case "leave": groups.LeaveGroup(s, new LeaveGroupRequest(), CancellationToken.None); break;
+            case "close":
+                if (groups.GetGroup(s, id) is not { } mine || !mine.Participants.Contains(s.UserName))
+                {
+                    return NotFound();
+                }
+
+                _ = Clock.Close(groups, sessions, s.Id, id);
+                break;
             case "nudge" or "reopen":
                 if (groups.GetGroup(s, id) is not { State: GroupStateType.Playing } g || !g.Participants.Contains(s.UserName))
                 {

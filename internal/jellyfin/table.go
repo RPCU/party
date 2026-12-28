@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +59,7 @@ type Seat struct {
 	told   int64     // and where that was
 	late   int       // how often in a row it was elsewhere than the group
 	nudges int       // how often it was helped in this film
+	closed time.Time // when it was told to close this film, to open it afresh
 	moved  bool      // being put in place wasn't enough yet
 	calm   time.Time // leave it alone until then
 }
@@ -441,7 +443,7 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 		clear(t.seen)
 		for _, x := range t.seats {
 			x.tries, x.retry = 0, time.Time{}
-			x.late, x.nudges, x.calm, x.moved = 0, 0, time.Time{}, false
+			x.late, x.nudges, x.calm, x.moved, x.closed = 0, 0, time.Time{}, false, time.Time{}
 		}
 	}
 	open, ready, first := []*Seat{}, true, ""
@@ -469,6 +471,12 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 		return
 	}
 	ending := st.Media.Length > 0 && left < 20
+	if at, ok := s.pressed(t, st.Media.ID); ok && !st.Playing && !ending {
+		// Being put in a group stops an app: its owner would wait for a party that
+		// doesn't play, as after a restart.
+		t.room.Sync(rev, true, false, at)
+		st.Playing, st.Position = true, at
+	}
 	var g Group
 	var err error
 	if group != "" {
@@ -503,6 +511,9 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 	began := t.began
 	begin := !began && st.Playing && (ready || t.pressed || st.Position > 0)
 	t.mu.Unlock()
+	if begin && s.afresh(ctx, t, group, st.Media.ID, now) {
+		return // the next look starts it
+	}
 	if begin {
 		if err := s.Client.do(ctx, group, joined, "play", st.Media.ID, t.room.Position()); err != nil {
 			s.Log.Warn("play in the Jellyfin group", "error", err)
@@ -518,6 +529,53 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 	if began {
 		s.follow(ctx, t, group, rev, joined, now)
 	}
+}
+
+// pressed tells where an app already plays the film of a party that hasn't
+// started: its owner pressed play there.
+func (s *Supervisor) pressed(t *table, film string) (float64, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.began {
+		return 0, false
+	}
+	for _, x := range t.seats {
+		for _, d := range x.Devices {
+			if d.ID == x.session && d.Told != nil && !d.Paused && same(d.Playing, film) && t.room.May(x.User) == nil {
+				return float64(*d.Told) / ticks, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// afresh closes the film in the apps that get stuck when an open one is paused,
+// moved and played, as a start does. It tells whether to wait for that.
+func (s *Supervisor) afresh(ctx context.Context, t *table, group, film string, now time.Time) bool {
+	var todo []string
+	wait := false
+	t.mu.Lock()
+	for _, x := range t.seats {
+		for _, d := range x.Devices {
+			if x.Status != "joined" || d.ID != x.session || !strings.HasPrefix(d.App, "Moonfin for Android TV") {
+				continue
+			}
+			switch {
+			case x.closed.IsZero() && same(d.Playing, film):
+				x.closed, wait = now, true
+				todo = append(todo, x.session)
+			case !x.closed.IsZero() && now.Sub(x.closed) < 1500*time.Millisecond:
+				wait = true
+			}
+		}
+	}
+	t.mu.Unlock()
+	for _, session := range todo {
+		if err := s.Client.do(ctx, group, session, "close", "", 0); err != nil {
+			s.Log.Warn("open the film afresh in an app", "error", err)
+		}
+	}
+	return wait
 }
 
 // fill puts everyone's app in the group and returns one that is in it.

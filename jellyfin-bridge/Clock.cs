@@ -96,6 +96,10 @@ internal static class Clock
     internal static Task Nudge(ISyncPlayManager groups, ISessionManager sessions, string session, Guid id)
         => Send(groups, sessions, session, id, SendCommandType.Unpause);
 
+    /// <summary>Makes one app close what it plays, and stay in the group.</summary>
+    internal static Task Close(ISyncPlayManager groups, ISessionManager sessions, string session, Guid id)
+        => Send(groups, sessions, session, id, SendCommandType.Stop);
+
     /// <summary>
     /// Makes one app close the film and open it again, playing, where its group is.
     /// Moonfin's player on Android TV can get stuck after pause, seek, play: it says

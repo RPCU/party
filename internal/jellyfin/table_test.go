@@ -26,6 +26,7 @@ type bridge struct {
 	hidden map[string]bool // account and film
 	log    []string
 	groups int
+	app    string
 	at     float64            // where the group is, in film f; 0 is an old bridge
 	told   map[string]float64 // where an app says it is
 }
@@ -50,7 +51,7 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "Devices":
 		list := []Device{}
 		if u := q.Get("user"); b.open[u] {
-			d := Device{ID: "s-" + u, App: "mpv", Name: "tv-" + u}
+			d := Device{ID: "s-" + u, App: b.app, Name: "tv-" + u}
 			if told, ok := b.told[u]; ok {
 				guess, was := int64((told+1)*ticks), int64(told*ticks)
 				d.Playing, d.Position, d.Told = "f", &guess, &was
@@ -79,6 +80,8 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		case "leave":
 			b.in = slices.DeleteFunc(b.in, func(x string) bool { return x == who })
+		case "close":
+			delete(b.told, who)
 		case "play", "seek":
 			b.state = "Waiting"
 		case "pause":
@@ -100,7 +103,7 @@ func (b *bridge) did(what string) bool {
 
 func setup(t *testing.T) (*bridge, *Supervisor, *room.Room, func(string)) {
 	t.Helper()
-	b := &bridge{open: map[string]bool{"a": true, "b": true}, denied: map[string]bool{}, hidden: map[string]bool{}}
+	b := &bridge{app: "mpv", open: map[string]bool{"a": true, "b": true}, denied: map[string]bool{}, hidden: map[string]bool{}}
 	srv := httptest.NewServer(b)
 	t.Cleanup(srv.Close)
 	s := &Supervisor{Client: NewClient(srv.URL, "k"), Issuer: "i", Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Changed: func(string, []Seat) {}}
@@ -416,5 +419,39 @@ func TestFrozenApp(t *testing.T) {
 	})
 	if n != maxNudges || b.did("nudge a") || b.did("reopen a") {
 		t.Fatalf("helped %d times: %v", n, b.log)
+	}
+}
+
+// Someone plays the film in their app while the party is paused, as after a
+// restart: the group would stop it, so the party starts from there. An open film
+// is closed first in the app that gets stuck otherwise.
+func TestPlayedInTheApp(t *testing.T) {
+	b, s, r, look := setup(t)
+	if err := r.Pause("a"); err != nil {
+		t.Fatal(err)
+	}
+	b.set(func() { b.open["b"], b.app, b.told = false, "Moonfin for Android TV", map[string]float64{} })
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	look("joined none")
+	if b.did("play a") || b.did("close a") {
+		t.Fatalf("starts a paused party by itself: %v", b.log)
+	}
+	b.set(func() { b.told["a"] = 42 })
+	look("joined none")
+	if !b.did("close a") || b.did("play a") {
+		t.Fatalf("%v", b.log)
+	}
+	tb := s.table("p", r)
+	tb.mu.Lock()
+	for _, x := range tb.seats {
+		x.closed = x.closed.Add(-2 * time.Second)
+	}
+	tb.mu.Unlock()
+	look("joined none")
+	if !b.did("play a") {
+		t.Fatalf("doesn't start: %v", b.log)
+	}
+	if st := r.State(); !st.Playing || st.Position != 42 {
+		t.Fatalf("%v %v", st.Playing, st.Position)
 	}
 }
