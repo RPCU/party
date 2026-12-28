@@ -191,6 +191,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/parties/{id}/do", s.private(s.do))
 	mux.HandleFunc("DELETE /api/parties/{id}", s.private(s.end))
 	mux.HandleFunc("GET /api/parties/{id}/tracks", s.private(s.tracks))
+	mux.HandleFunc("GET /api/test", s.private(s.tested))
 	mux.HandleFunc("GET /api/history", s.private(s.history))
 	mux.HandleFunc("POST /api/history/{id}/again", s.private(s.again))
 	mux.HandleFunc("DELETE /api/history/{id}", s.private(s.forget))

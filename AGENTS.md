@@ -105,6 +105,16 @@ minute of a video.
   commands, about a second exact. Jellyfin for Android TV takes pause and play both as
   a toggle: never send one twice before the app reported. Pressing pause, play or
   moving in such an app counts for everyone; closing the film leaves the group.
+  Small corrections only where nobody sees them: once in a pause (`_aligned`) and
+  once right after a start (`_start`).
+- **A frozen Moonfin on Android TV** is reopened after one report that didn't move
+  (`opensAfresh`, `check`). Other apps may report late: they get two.
+- **Test my player** (`jellyfin/trial.go`) uses an invisible party of its own, so it
+  goes the same way as a real one. It ends when the real film starts, and the place
+  in the film is given back (`Memory`). Steps are what the app reported.
+- **Reactions in the app** go by Jellyfin's `DisplayMessage`, only to apps in `brief`:
+  others ignore it (MPV Shim) or cover the film (Moonfin on Apple's devices). Look at
+  what an app does with it before adding it.
 - **A film that its watcher closes pauses the party** when nobody else watches
   (`closed`, `quit`, status `shut`); play opens it again there. With others in it,
   only that person leaves. A group that is gone means a restart of Jellyfin only if

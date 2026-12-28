@@ -16,8 +16,11 @@ Watch or listen together, each in the app they like.
   or the host alone.
 - Who is in sync, late, loading or stuck; the others wait up to 20 s for whoever
   loads, and "Fix my player" loads your own player again.
-- Reactions over the video, and a remote with big buttons for a phone, with the
-  audio and subtitles of your own Jellyfin app, kept for the next episodes.
+- "Test my player" tries your app before the film: does it open, pause, go on and
+  jump, and how far off is it. Nobody else notices, and your place is kept.
+- Reactions over the video, also in Jellyfin's web page, desktop and Android apps,
+  and a remote with big buttons for a phone, with the audio and subtitles of your
+  own Jellyfin app, kept for the next episodes.
 - What you watched together, seen only by those who were there, with a button to
   continue with the same people.
 - A tickbox at the start posts the invite link in a Discord channel. The message

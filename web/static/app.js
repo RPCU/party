@@ -466,7 +466,7 @@ class Party {
 
   layout() {
     const u = this.ui = {
-      title: h('h1'), notes: h('div', { 'aria-live': 'polite' }), stage: h('div'), video: h('div', { className: 'screen', hidden: true }),
+      title: h('h1'), trial: h('div', { className: 'trial' }), notes: h('div', { 'aria-live': 'polite' }), stage: h('div'), video: h('div', { className: 'screen', hidden: true }),
       play: h('button', { className: 'play', type: 'button', onclick: () => this.act(this.s.playing ? 'pause' : 'play') }),
       name: h('b'), by: h('small'), status: h('span', { className: 'pill' }),
       stop: h('button', { className: 'icon-btn stop', type: 'button', title: 'Stop for everyone', 'aria-label': 'Stop for everyone', onclick: () => this.act('stop') }, icon('stop')),
@@ -758,8 +758,50 @@ class Party {
           open.map(d => button(d.name, `${d.name} (${d.app})`)),
           mine.want && !names.has(mine.want) ? button(mine.want, mine.want) : null,
           h('a', { className: 'btn', href: me.jellyfinUrl, target: '_blank', rel: 'noopener' }, 'Open Jellyfin in a tab')),
+        this.ui.trial,
       ])))
+    this.trial()
   }
+
+  // trial offers a test of the player before the film, and shows how it goes.
+  trial(t = this.tested) {
+    const box = this.ui.trial, name = this.films?.mine?.want, last = localStorage.getItem('screen')
+    this.tested = t
+    const running = t && !t.done
+    const here = [...new Set((this.films?.mine?.open ?? []).map(d => d.name))], known = [name, t?.screen, last].find(n => here.includes(n))
+    const screens = running || this.s.running ? [] : known ? [known] : here.slice(0, 4)
+    if (!t && !screens.length) return box.replaceChildren()
+    const labels = { open: 'Opens the film', pause: 'Pauses', resume: 'Goes on after a pause', jump: 'Jumps to another place' }
+    const states = { waiting: ['', 'Next'], running: ['warn', 'Testing'], good: ['good', 'Works'], bad: ['bad', "Didn't work"], skipped: ['', 'Skipped'] }
+    const bad = t?.steps.filter(x => x.state === 'bad').map(x => x.name) ?? [], apart = Math.abs(t?.apart ?? 0)
+    const said = !t ? 'Plays the film for about half a minute on your device. Nobody else notices, and your place in the film is kept.'
+      : running ? `Testing ${t.screen}. Leave the film alone, it closes by itself.`
+        : t.stopped === 'party' ? 'The party started, so the test ended early.'
+          : t.stopped === 'app' ? 'The film was closed in the app, so the test ended.'
+            : t.stopped === 'off' ? "Jellyfin didn't answer. Try again."
+              : bad.includes('open') ? `The film didn't start on ${t.screen}. Close the app there, open it again and test once more.`
+                : bad.length ? `It plays, but had trouble. The party helps an app that gets stuck; another app may do better.`
+                  : apart <= 0.5 ? `Ready. ${t.screen} stays within half a second of the party.`
+                    : `Ready. ${t.screen} is about ${apart} s ${t.apart > 0 ? 'ahead' : 'behind'}: only noticeable in the same room.`
+    box.replaceChildren(...[
+      t && h('ul', { className: 'steps' }, t.steps.map(x => h('li', {}, labels[x.name], h('span', { className: `pill ${states[x.state][0]}` }, states[x.state][1])))),
+      h('p', { className: 'hint', role: 'status' }, said),
+      screens.length && h('div', { className: 'choices' }, screens.map(n => h('button', { className: 'btn', type: 'button', onclick: () => this.test(n) }, t?.screen === n ? 'Test again' : `Test ${n}`))),
+    ].filter(Boolean))
+  }
+
+  test = attempt(async screen => {
+    await this.send('test', { screen })
+    clearInterval(this.testing)
+    const look = async () => {
+      const t = await api('GET', '/api/test').catch(() => null)
+      if (!t || this.over) return
+      if (t.done) clearInterval(this.testing)
+      this.trial(t)
+    }
+    this.testing = setInterval(look, 1000)
+    look()
+  })
 
   draw() {
     const { s, ui: u } = this

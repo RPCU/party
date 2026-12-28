@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -66,6 +67,7 @@ type Seat struct {
 	denied  bool   // the account can't see it
 	changed int    // how often the account was changed
 
+	off    float64   // how far it was then, in seconds: more than zero is ahead
 	heard  time.Time // when the app last said where it is
 	told   int64     // and where that was
 	late   int       // how often in a row it was elsewhere than the group
@@ -102,6 +104,7 @@ type table struct {
 	holder  string
 	away    bool      // that app has closed the film
 	shut    bool      // the last app closed the film: play opens it again
+	words   []string  // reactions on their way
 	down    time.Time // when Jellyfin last didn't answer
 }
 
@@ -119,6 +122,7 @@ type Supervisor struct {
 	Keep  func(user, show string, t Taste)
 
 	mu     sync.Mutex
+	trials map[string]*Trial // by user
 	tables map[string]*table
 }
 
@@ -212,6 +216,7 @@ func (s *Supervisor) table(id string, r *room.Room) *table {
 
 // Tick looks once.
 func (s *Supervisor) Tick(ctx context.Context, parties map[string]*room.Room) {
+	parties = s.withTrials(parties)
 	var wg sync.WaitGroup
 	s.mu.Lock()
 	for id, t := range s.tables {
@@ -829,7 +834,7 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 		}
 		t.room.Sync(rev, true, true, position)
 		if known {
-			if waited > 4*time.Second { // apps speak of the pause for a while
+			if waited > 2*time.Second {
 				s.gather(ctx, t, group, st.Media, exact, now)
 			}
 		}
@@ -958,7 +963,7 @@ func (s *Supervisor) gather(ctx context.Context, t *table, group string, film *r
 			if d.ID != x.session {
 				continue
 			}
-			what := x.check(d, film, position, now)
+			what := x.check(d, film, position, now, t.since)
 			if what == "" {
 				continue
 			}
@@ -1005,7 +1010,7 @@ func (t *table) canWait(x *Seat) bool {
 
 // check notes how a joined app does while its group plays, and says how to help
 // it: "nudge", "reopen" or not at all.
-func (x *Seat) check(d Device, film *room.Media, position float64, now time.Time) string {
+func (x *Seat) check(d Device, film *room.Media, position float64, now, since time.Time) string {
 	help := func(what string) string {
 		x.late, x.nudges, x.calm, x.moved, x.helped, x.fix = 0, x.nudges+1, now.Add(recovery), what != "reopen", now, false
 		x.Health = "helping"
@@ -1037,7 +1042,17 @@ func (x *Seat) check(d Device, film *room.Media, position float64, now time.Time
 	frozen := *d.Told == x.told
 	off := float64(*d.Told)/ticks - (position - age.Seconds())
 	good := off < astray && off > -astray
-	x.heard, x.told = at, *d.Told
+	x.heard, x.told, x.off = at, *d.Told, off
+	if at.Sub(since) < 4*time.Second { // it may still speak of the pause
+		// Moonfin's player that didn't start again: told once is enough.
+		if frozen && off < -1.5 && at.Sub(since) > 2*time.Second && opensAfresh(d) && at.After(x.calm) && x.nudges < maxNudges {
+			x.Health, x.Behind = "stuck", int(math.Round(-off))
+			return help("reopen")
+		}
+		if !good {
+			return ""
+		}
+	}
 	if good {
 		x.late, x.moved, x.Health, x.Behind, x.calm = 0, false, "sync", 0, time.Time{}
 		return ""
@@ -1049,7 +1064,7 @@ func (x *Seat) check(d Device, film *room.Media, position float64, now time.Time
 	if frozen {
 		x.Health = "stuck"
 	}
-	if x.late++; x.late < 2 || x.nudges >= maxNudges {
+	if x.late++; (x.late < 2 && !(frozen && opensAfresh(d))) || x.nudges >= maxNudges {
 		return ""
 	}
 	if deaf(d) && x.nudges%2 == 0 { // it follows by itself once it knows its group
@@ -1101,6 +1116,52 @@ func (s *Supervisor) Fix(id string, r *room.Room, user string) bool {
 		}
 	}
 	return false
+}
+
+// brief tells the apps that show a message in a corner for a moment. Others
+// ignore it (MPV Shim), or cover the film until someone closes it (Moonfin on
+// Apple's devices).
+func brief(d Device) bool {
+	for _, app := range []string{"Jellyfin Web", "Jellyfin Desktop", "Jellyfin Media Player", "Jellyfin Android", "Android TV", "Jellyfin iOS"} {
+		if strings.HasPrefix(d.App, app) {
+			return true
+		}
+	}
+	return false
+}
+
+// React shows a reaction in the apps that can without getting in the way. Those
+// that come at the same time come together.
+func (s *Supervisor) React(id, emoji, name string) {
+	s.mu.Lock()
+	t := s.tables[id]
+	s.mu.Unlock()
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.words = append(t.words, emoji+" "+name); len(t.words) > 1 {
+		return
+	}
+	time.AfterFunc(700*time.Millisecond, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		t.mu.Lock()
+		words := t.words[:min(len(t.words), 4)]
+		t.words = nil
+		t.mu.Unlock()
+		for _, x := range t.list() {
+			for _, d := range x.Devices {
+				if x.Status != "joined" || d.ID != x.session || !brief(d) {
+					continue
+				}
+				if err := s.Client.call(ctx, http.MethodPost, "Say", map[string]string{"Session": d.ID, "Text": strings.Join(words, "   ")}, nil); err != nil {
+					s.Log.Info("show a reaction in an app", "app", d.App, "error", err)
+				}
+			}
+		}
+	})
 }
 
 // app is the session someone watches in, in a party.

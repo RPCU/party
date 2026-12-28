@@ -408,6 +408,9 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		}
 		if mine.maySpeak() {
 			s.hub.each(id, func(c *stream) { c.add("react", map[string]string{"emoji": in.Name, "name": p.Name}) })
+			if film {
+				s.films.React(id, in.Name, p.Name)
+			}
 		}
 	case "fix":
 		out["now"] = film && s.films.Fix(id, x, p.Subject) && st.Running
@@ -423,6 +426,12 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = s.take(r.Context(), id, x, p, in.Screen)
+	case "test":
+		if !film {
+			err = jellyfin.ErrNone
+			break
+		}
+		err = s.films.Test(r.Context(), id, x, p.Subject, p.Name, short(in.Screen, "", 80))
 	case "screen":
 		if s.films != nil {
 			s.films.Choose(r.Context(), id, x, p.Subject, p.Name, short(in.Screen, "", 80))
@@ -445,6 +454,12 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, room.ErrBusy):
 		fail(w, http.StatusConflict, "The party plays something already.")
+	case errors.Is(err, jellyfin.ErrBusy):
+		fail(w, http.StatusConflict, "A test is running already.")
+	case errors.Is(err, jellyfin.ErrPlaying):
+		fail(w, http.StatusConflict, "The party is on. Test your player before it starts, or in a pause.")
+	case errors.Is(err, jellyfin.ErrNone) && in.Do == "test":
+		fail(w, http.StatusConflict, "That app isn't open any more. Open it, then try again.")
 	case errors.Is(err, jellyfin.ErrNone):
 		fail(w, http.StatusConflict, "That app doesn't play anything any more.")
 	case errors.Is(err, room.ErrUnknown):

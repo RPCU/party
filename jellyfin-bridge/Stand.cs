@@ -49,6 +49,9 @@ internal sealed class Stand
     private long _at;            // and its position
     private int _off;            // how often in a row it was elsewhere
     private int _moves;
+    private bool _learn;         // that move tells how long a move takes: nothing else happened since
+    private bool _start;         // it just started: one small move is not noticed now
+    private bool _aligned;       // it was put exactly in place in this pause
     private volatile string? _asked;
 
     private Stand(ISyncPlayManager groups, ISessionManager sessions, string id, Guid group)
@@ -163,6 +166,7 @@ internal sealed class Stand
         if (state != _state)
         {
             (_state, _settled, _target, _off) = (state, false, -1, 0);
+            (_start, _aligned, _learn) = (state == GroupStateType.Playing, false, false);
         }
 
         if (state == GroupStateType.Idle)
@@ -171,6 +175,13 @@ internal sealed class Stand
         }
 
         var asked = Interlocked.Exchange(ref _asked, null);
+        if (asked == "close")
+        {
+            (_loaded, _opens, _opened) = (false, 3, now); // until it is told to open something
+            await Tell(PlaystateCommand.Stop, null).ConfigureAwait(false);
+            return;
+        }
+
         if (asked == "reopen")
         {
             (_loaded, _opens, _opened) = (false, 0, default);
@@ -269,8 +280,10 @@ internal sealed class Stand
         var off = (double)(told.Position - (goal - (paused ? 0 : (now - told.At).Ticks))) / Second;
         if (paused)
         {
-            if (Math.Abs(off) > 1 && quiet)
+            // Nobody sees a move in a pause: what is left of the distance goes here.
+            if (Math.Abs(off) > (_aligned ? 1 : 0.3) && quiet)
             {
+                _aligned = true;
                 await Move(goal, now).ConfigureAwait(false);
             }
 
@@ -290,10 +303,21 @@ internal sealed class Stand
             return;
         }
 
-        if (_moves > 0 && _off == 0 && _moved != default && Math.Abs(off) < 5)
+        if (_learn && Math.Abs(off) < 5)
         {
             Leads[_id] = lead = Math.Clamp(lead - (off * 0.8), 0, 5); // how that last move ended
-            _moved = default;
+            _learn = false;
+        }
+
+        if (_start && told.At > g.When + TimeSpan.FromSeconds(1))
+        {
+            _start = false;
+            if (Math.Abs(off) > 0.6)
+            {
+                _moves++;
+                await Move(goal + (long)(lead * Second), now).ConfigureAwait(false);
+                return;
+            }
         }
 
         _off = Math.Abs(off) > (_moves < 4 ? 1.2 : 2.5) ? _off + 1 : 0;
@@ -353,7 +377,7 @@ internal sealed class Stand
 
     private Task Move(long position, DateTime now)
     {
-        (_moved, _off) = (now, 0);
+        (_moved, _off, _learn) = (now, 0, _state == GroupStateType.Playing);
         return Tell(PlaystateCommand.Seek, position);
     }
 

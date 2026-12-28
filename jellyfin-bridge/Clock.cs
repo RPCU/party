@@ -133,7 +133,13 @@ internal static class Clock
     {
         var session = app.Id;
         await Send(groups, sessions, session, id, SendCommandType.Stop).ConfigureAwait(false);
-        await Task.Delay(1500).ConfigureAwait(false);
+        // Until it did, and a moment more.
+        for (var i = 0; i < 12 && sessions.Sessions.FirstOrDefault(s => s.Id == session)?.NowPlayingItem is not null; i++)
+        {
+            await Task.Delay(100).ConfigureAwait(false);
+        }
+
+        await Task.Delay(300).ConfigureAwait(false);
         if (Find(groups, id) is not { } g)
         {
             return;

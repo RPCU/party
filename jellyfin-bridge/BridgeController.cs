@@ -41,6 +41,9 @@ public record Found(Guid Id, string Type, string Title, string? By, long? Length
 /// <summary>A new group and its first member.</summary>
 public record NewGroup([Required] string Session, [Required] string Name);
 
+/// <summary>What Jellyfin remembers of someone and a title.</summary>
+public record Memory(long Position, bool Played, int Count, DateTime? Last);
+
 /// <summary>What to do in a group.</summary>
 public record GroupCommand([Required] string Do, [Required] string Session, Guid Item, long Position);
 
@@ -49,6 +52,9 @@ public record Track(int Index, string Label, string? Language, string? Title, bo
 
 /// <summary>What someone hears and reads in an app, and the series it is from. A list is empty when the app can't be told to change it.</summary>
 public record Tracks(IReadOnlyList<Track> Audio, IReadOnlyList<Track> Subtitles, int? AudioNow, int? SubtitlesNow, Guid? Show);
+
+/// <summary>A few words for the screen of one app.</summary>
+public record Words([Required] string Session, [Required] string Text);
 
 /// <summary>Another track for one app. -1 is no subtitles.</summary>
 public record Choice([Required] string Session, [Required] string Kind, int Index);
@@ -76,7 +82,7 @@ public sealed class PartyKeyAttribute : Attribute, IAuthorizationFilter
 [PartyKey]
 [ApiExplorerSettings(IgnoreApi = true)]
 [Route("PartyBridge")]
-public class BridgeController(ISessionManager sessions, ISyncPlayManager groups, IUserManager users, ILibraryManager library, IApplicationPaths paths) : ControllerBase
+public class BridgeController(ISessionManager sessions, ISyncPlayManager groups, IUserManager users, ILibraryManager library, IUserDataManager memories, IApplicationPaths paths) : ControllerBase
 {
     // Links made by older versions of the sign-in plugin name its provider, not
     // the issuer: they count for this provider only.
@@ -189,6 +195,43 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         var command = new GeneralCommand { Name = body.Kind == "audio" ? GeneralCommandType.SetAudioStreamIndex : GeneralCommandType.SetSubtitleStreamIndex };
         command.Arguments["Index"] = body.Index.ToString(CultureInfo.InvariantCulture);
         await sessions.SendGeneralCommand(string.Empty, s.Id, command, CancellationToken.None).ConfigureAwait(false);
+        return NoContent();
+    }
+
+    /// <summary>Shows a few words in an app, for a moment.</summary>
+    [HttpPost("Say")]
+    public async Task<ActionResult> Say([FromBody] Words body)
+    {
+        if (Find(body.Session) is not { } s || !s.SupportedCommands.Contains(GeneralCommandType.DisplayMessage))
+        {
+            return NotFound();
+        }
+
+        var command = new GeneralCommand { Name = GeneralCommandType.DisplayMessage };
+        command.Arguments["Text"] = body.Text;
+        command.Arguments["TimeoutMs"] = "2500";
+        await sessions.SendGeneralCommand(string.Empty, s.Id, command, CancellationToken.None).ConfigureAwait(false);
+        return NoContent();
+    }
+
+    /// <summary>How far someone is in a title. A test of their player gives it back after.</summary>
+    [HttpGet("Memory")]
+    public ActionResult<Memory> GetMemory([FromQuery, Required] Guid user, [FromQuery, Required] Guid item)
+        => users.GetUserById(user) is { } u && library.GetItemById(item) is { } i && i.IsVisibleStandalone(u) && memories.GetUserData(u, i) is { } d
+            ? new Memory(d.PlaybackPositionTicks, d.Played, d.PlayCount, d.LastPlayedDate)
+            : NotFound();
+
+    /// <summary>Gives it back.</summary>
+    [HttpPost("Memory")]
+    public ActionResult SetMemory([FromQuery, Required] Guid user, [FromQuery, Required] Guid item, [FromBody] Memory body)
+    {
+        if (users.GetUserById(user) is not { } u || library.GetItemById(item) is not { } i || !i.IsVisibleStandalone(u) || memories.GetUserData(u, i) is not { } d)
+        {
+            return NotFound();
+        }
+
+        (d.PlaybackPositionTicks, d.Played, d.PlayCount, d.LastPlayedDate) = (body.Position, body.Played, body.Count, body.Last);
+        memories.SaveUserData(u, i, d, UserDataSaveReason.UpdateUserData, CancellationToken.None);
         return NoContent();
     }
 
@@ -313,6 +356,11 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
                 if (groups.GetGroup(s, id) is not { } mine || !mine.Participants.Contains(s.UserName))
                 {
                     return NotFound();
+                }
+
+                if (Stand.Help(s.Id, body.Do))
+                {
+                    break;
                 }
 
                 _ = Clock.Close(groups, sessions, s.Id, id);

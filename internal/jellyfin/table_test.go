@@ -3,6 +3,7 @@ package jellyfin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -75,6 +76,16 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		b.log = append(b.log, fmt.Sprint(in.Kind, " ", in.Index, " ", strings.TrimPrefix(in.Session, "s-")))
+	case path == "Say":
+		var in struct{ Session, Text string }
+		json.NewDecoder(r.Body).Decode(&in)
+		b.log = append(b.log, "say "+strings.TrimPrefix(in.Session, "s-")+" "+in.Text)
+	case path == "Memory" && r.Method == http.MethodGet:
+		json.NewEncoder(w).Encode(Memory{Position: 42})
+	case path == "Memory":
+		var in Memory
+		json.NewDecoder(r.Body).Decode(&in)
+		b.log = append(b.log, fmt.Sprint("remember ", in.Position))
 	case path == "Groups":
 		var in struct{ Session string }
 		json.NewDecoder(r.Body).Decode(&in)
@@ -609,5 +620,82 @@ func TestKilledPlayer(t *testing.T) {
 	}
 	if b.groups != 2 || !r.State().Playing {
 		t.Fatal("play didn't bring it back", b.groups)
+	}
+}
+
+func TestReactionsInTheApp(t *testing.T) {
+	b, s, r, tick := setup(t)
+	b.app = "Jellyfin Web"
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	if err := r.Play("a"); err != nil {
+		t.Fatal(err)
+	}
+	tick("joined none")
+	s.React("p", "👏", "A")
+	s.React("p", "🔥", "B")
+	time.Sleep(time.Second)
+	if !b.did("say a 👏 A   🔥 B") {
+		t.Fatal(b.log)
+	}
+	b.set(func() { b.app, b.log = "Moonfin for iOS", nil })
+	tick("joined none")
+	s.React("p", "👏", "A")
+	time.Sleep(time.Second)
+	if b.did("say a 👏 A") {
+		t.Fatal("it covers the film there")
+	}
+}
+
+func TestStuckMoonfinIsSeenAtOnce(t *testing.T) {
+	now := time.Now()
+	since := now.Add(-3 * time.Second)
+	film := &room.Media{Kind: "jellyfin", ID: "f", Length: 6000}
+	report := func(app string, was, told float64) string {
+		x := &Seat{told: int64(was * ticks), heard: now.Add(-5 * time.Second)}
+		at := int64(told * ticks)
+		return x.check(Device{App: app, Playing: "f", Told: &at, Age: 100}, film, 103, now, since)
+	}
+	if got := report("Moonfin for Android TV", 100, 100); got != "reopen" {
+		t.Errorf("stuck: %q", got)
+	}
+	if got := report("Moonfin for Android TV", 100, 102.9); got != "" {
+		t.Errorf("fine: %q", got)
+	}
+	if got := report("Jellyfin Web", 100, 100); got != "" {
+		t.Errorf("another app may only speak late: %q", got)
+	}
+}
+
+func TestATestOfThePlayer(t *testing.T) {
+	b, s, r, tick := setup(t)
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	tick("joined none")
+	if err := s.Test(t.Context(), "p", r, "a", "A", "tv-b"); !errors.Is(err, ErrNone) {
+		t.Fatal("a device that isn't open:", err)
+	}
+	if err := s.Test(t.Context(), "p", r, "a", "A", "tv-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Test(t.Context(), "p", r, "a", "A", "tv-a"); !errors.Is(err, ErrBusy) {
+		t.Fatal("two at once:", err)
+	}
+	tb := s.table("p", r)
+	tb.mu.Lock()
+	tb.began = true // the party begins: it has the app back
+	tb.mu.Unlock()
+	for range 100 {
+		if x, _ := s.Tested("a"); x.Done {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if x, _ := s.Tested("a"); !x.Done || x.Stopped != "party" {
+		t.Fatalf("%+v", x)
+	}
+	if !b.did("remember 42") || chosen(s.Seats("p"), "a") != "tv-a" {
+		t.Fatal("not as it was before", b.log, s.Seats("p"))
+	}
+	if err := s.Test(t.Context(), "p", r, "a", "A", "tv-a"); !errors.Is(err, ErrPlaying) {
+		t.Fatal("while the film is on:", err)
 	}
 }

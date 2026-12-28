@@ -58,3 +58,14 @@ func (s *Server) take(ctx context.Context, id string, x *room.Room, p store.Pers
 	}
 	return jellyfin.ErrNone
 }
+
+// tested is how the test of the person's own player goes.
+func (s *Server) tested(w http.ResponseWriter, r *http.Request) {
+	if s.films != nil {
+		if t, ok := s.films.Tested(person(r).Subject); ok {
+			reply(w, http.StatusOK, t)
+			return
+		}
+	}
+	fail(w, http.StatusNotFound, "No test was made.")
+}

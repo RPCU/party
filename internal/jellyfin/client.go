@@ -49,6 +49,24 @@ type Found struct {
 	Year                int
 }
 
+// Memory is how far someone is in a title.
+type Memory struct {
+	Position int64
+	Played   bool
+	Count    int
+	Last     *time.Time
+}
+
+func (c *Client) memory(ctx context.Context, account, item string) (Memory, error) {
+	var m Memory
+	err := c.call(ctx, http.MethodGet, "Memory?"+url.Values{"user": {account}, "item": {item}}.Encode(), nil, &m)
+	return m, err
+}
+
+func (c *Client) remember(ctx context.Context, account, item string, m Memory) error {
+	return c.call(ctx, http.MethodPost, "Memory?"+url.Values{"user": {account}, "item": {item}}.Encode(), m, nil)
+}
+
 // Media is what the party plays.
 func (f Found) Media(public string) room.Media {
 	m := room.Media{
