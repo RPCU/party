@@ -97,7 +97,7 @@ public sealed class PageButton : IStartupFilter
 }
 
 /// <summary>What someone asks for with the button.</summary>
-public record Wish(string? Item, string? Party, bool Open);
+public record Wish(string? Item, string? Party, bool Open, bool Announce, long Starts);
 
 /// <summary>For the button: whoever is signed in to Jellyfin, for themselves only.</summary>
 [ApiController]
@@ -116,7 +116,9 @@ public class ButtonController(ISessionManager sessions, IUserManager users) : Co
         [property: JsonPropertyName("session")] string Session,
         [property: JsonPropertyName("item")] string Item,
         [property: JsonPropertyName("party")] string Party,
-        [property: JsonPropertyName("open")] bool Open);
+        [property: JsonPropertyName("open")] bool Open,
+        [property: JsonPropertyName("announce")] bool Announce,
+        [property: JsonPropertyName("starts")] long Starts);
 
     /// <summary>The script.</summary>
     [HttpGet("button.js")]
@@ -140,7 +142,7 @@ public class ButtonController(ISessionManager sessions, IUserManager users) : Co
 
         // The app that asks is the one that joins.
         var app = sessions.Sessions.Where(s => s.UserId == id && s.DeviceId == Claim("DeviceId")).MaxBy(s => s.LastActivityDate);
-        var asked = new Asked(id.ToString("N", CultureInfo.InvariantCulture), user.Username, app?.DeviceName ?? Claim("Device"), app?.Id ?? string.Empty, wish.Item ?? string.Empty, wish.Party ?? string.Empty, wish.Open);
+        var asked = new Asked(id.ToString("N", CultureInfo.InvariantCulture), user.Username, app?.DeviceName ?? Claim("Device"), app?.Id ?? string.Empty, wish.Item ?? string.Empty, wish.Party ?? string.Empty, wish.Open, wish.Announce, wish.Starts);
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{PageButton.Party}/api/app/{what}") { Content = JsonContent.Create(asked) };
         request.Headers.Add("X-Party-Key", Key);
         try

@@ -1,4 +1,5 @@
-// "Watch together" on the page of a film, an episode, a season or a show.
+// "Watch together" on the page of a film, an episode, a season or a show, and a
+// banner on the home page while a party is on.
 (() => {
   const kinds = ['Movie', 'Episode', 'Season', 'Series']
 
@@ -36,7 +37,19 @@
     .party-box .party-row button { width: auto; margin: 0; padding: 8px 12px; }
     .party-box .party-row small { display: block; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .party-box .party-row div { min-width: 0; }
-    .party-box button:disabled { opacity: .5; }` }))
+    .party-box button:disabled { opacity: .5; }
+    .party-box input[type="datetime-local"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid rgb(255 255 255 / .16); border-radius: 10px; background: rgb(255 255 255 / .06); color: inherit; font: inherit; color-scheme: dark; }
+    .party-banner { position: fixed; z-index: 900; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 12px;
+      width: max-content; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 10px 10px 10px 18px; border: 1px solid #42b0e5; border-radius: 14px; background: #18213a; color: #eef2fb; box-shadow: 0 8px 30px rgb(0 0 0 / .5); }
+    .party-banner div { min-width: 0; }
+    .party-banner b, .party-banner small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .party-banner small { opacity: .75; }
+    .party-banner button { flex: none; padding: 9px 16px; border: 0; border-radius: 10px; background: #42b0e5; color: #071225; font: inherit; font-weight: 600; cursor: pointer; }
+    .party-banner button:last-child { padding: 9px 12px; background: none; color: inherit; }
+    .party-banner button:disabled { opacity: .5; }` }))
+
+  // when says a time in words, in the time zone of who reads it.
+  const when = ms => new Date(ms).toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
 
   async function dialog(item) {
     style()
@@ -63,18 +76,24 @@
     }
 
     try {
-      const { parties, open } = await ask('list', { item: item.Id })
-      const everyone = el('input', { type: 'checkbox' })
+      const { parties, open, discord } = await ask('list', { item: item.Id })
+      const everyone = el('input', { type: 'checkbox' }), tell = el('input', { type: 'checkbox' })
+      const now = Date.now()
+      const later = el('input', { type: 'datetime-local', min: new Date(now - new Date(now).getTimezoneOffset() * 60000).toISOString().slice(0, 16), oninput: () => { go.textContent = later.value ? 'Plan the party' : 'Start a party' } })
+      const go = el('button', { type: 'button', className: 'party-main', textContent: 'Start a party', onclick: run(async () => {
+        const r = await ask('start', { item: item.Id, open: everyone.checked, announce: tell.checked, starts: later.value ? new Date(later.value).getTime() : 0 })
+        const told = r.announced === false ? " The invite couldn't be posted on Discord." : r.announced ? ' The invite is on Discord.' : ''
+        say((r.starts ? `Planned for ${when(r.starts)}. Send the link to your friends: they can say if they come.` : 'Your party starts here in a moment. Send the link to your friends: they can join at any time.') + told, ...invited(r))
+      }) })
       const row = p => el('div', { className: 'party-row' },
-        el('div', {}, p.name, el('small', { textContent: [p.media?.title || 'Nothing playing', p.people.join(', ')].filter(Boolean).join(' · ') })),
-        el('button', { type: 'button', textContent: 'Join', onclick: run(async () => { const r = await ask('join', { party: p.id }); say(`Joining “${r.name}”. It opens here by itself.`, ...invited(r)) }) }),
+        el('div', {}, p.name, el('small', { textContent: [p.starts ? when(p.starts) : '', p.media?.title || 'Nothing playing', p.people.join(', ')].filter(Boolean).join(' · ') })),
+        el('button', { type: 'button', textContent: 'Join', onclick: run(async () => { const r = await ask('join', { party: p.id }); say(r.starts ? `You're in “${r.name}”. It opens here by itself ${when(r.starts)}, if Jellyfin is open.` : `Joining “${r.name}”. It opens here by itself.`, ...invited(r)) }) }),
         el('button', { type: 'button', textContent: 'Add', title: `Add this to ${p.name}`, onclick: run(async () => { const r = await ask('add', { party: p.id, item: item.Id }); say(r.added > 1 ? `Added ${r.added} episodes to “${r.name}”.` : `Added to “${r.name}”.`, ...invited(r)) }) }))
       body.replaceChildren(...[
         el('label', {}, everyone, 'Everyone signed in to RPCU Party can see and join it'),
-        el('button', { type: 'button', className: 'party-main', textContent: 'Start a party', onclick: run(async () => {
-          const r = await ask('start', { item: item.Id, open: everyone.checked })
-          say('Your party starts here in a moment. Send the link to your friends: they can join at any time.', ...invited(r))
-        }) }),
+        discord && el('label', {}, tell, 'Tell everyone on Discord'),
+        el('label', { title: 'Leave it empty to start now' }, 'Later', later),
+        go,
         parties.length && el('h3', { textContent: 'Your parties' }), ...parties.map(row),
         open.length && el('h3', { textContent: 'Open parties' }), ...open.map(row),
       ].filter(Boolean))
@@ -94,7 +113,39 @@
     bar.insertBefore(button, bar.querySelector('.btnMoreCommands'))
   }
 
+  // The banner: a party that is on, or starts within a quarter of an hour.
+  const closed = new Set(JSON.parse(sessionStorage.getItem('party-closed') || '[]'))
+  let banner, timer
+  const atHome = () => /^#!?\/?home/.test(location.hash)
+  const clear = () => { banner?.remove(); banner = undefined }
+  async function look() {
+    if (!atHome()) { clearInterval(timer); timer = undefined; return clear() }
+    if (document.hidden || !window.ApiClient?.accessToken()) return
+    const r = await ask('list').catch(() => null)
+    const p = atHome() && r && [...r.parties, ...r.open].find(p => !p.here && !closed.has(p.id) && (p.starts ? p.starts - Date.now() < 15 * 60000 : p.people.length))
+    const key = p ? JSON.stringify([p.id, p.name, p.media?.title, p.people, Math.ceil((p.starts || 0) / 60000)]) : ''
+    if (!p) return clear()
+    if (banner?.dataset.key === key) return
+    clear()
+    style()
+    const min = Math.max(1, Math.ceil((p.starts - Date.now()) / 60000))
+    const text = p.starts ? `${p.name} starts in ${min} min` : `${p.people.slice(0, 2).join(' and ')}${p.people.length > 2 ? ` and ${p.people.length - 2} more` : ''} ${p.people.length > 1 ? 'are' : 'is'} in ${p.name}`
+    const mine = banner = el('div', { className: 'party-banner', role: 'status' },
+      el('div', {}, el('b', { textContent: text }), el('small', { textContent: p.media?.title || 'Nothing playing yet' })),
+      el('button', { type: 'button', textContent: 'Join', onclick: async e => {
+        e.target.disabled = true
+        try { await ask('join', { party: p.id }); mine.firstChild.replaceChildren(el('b', { textContent: 'Joining…' }), el('small', { textContent: 'It opens here by itself.' })); setTimeout(look, 5000) } catch (err) { mine.firstChild.replaceChildren(el('b', { textContent: err.message })) }
+      } }),
+      el('button', { type: 'button', textContent: '×', title: 'Hide', 'aria-label': 'Hide', onclick: () => { closed.add(p.id); sessionStorage.setItem('party-closed', JSON.stringify([...closed])); clear() } }))
+    banner.dataset.key = key
+    document.body.append(banner)
+  }
+  const visit = () => { if (!atHome()) return clear(); timer ||= setInterval(look, 20000); look() }
+  addEventListener('hashchange', visit)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) visit() })
+
   document.addEventListener('viewshow', e => {
+    visit()
     if (e.target.classList?.contains('itemDetailPage') || e.target.id === 'itemDetailPage') show(e.target).catch(() => {})
   })
 })()

@@ -98,6 +98,33 @@ function askName(now) {
     input.select()
   })
 }
+
+// when says a time in words, in the time zone of who reads it.
+const when = ms => new Date(ms).toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+const soon = ms => {
+  const min = Math.ceil((ms - Date.now()) / 60000)
+  return min <= 1 ? 'in a moment' : min < 90 ? `in ${min} minutes` : min < 2880 ? `in ${Math.round(min / 60)} hours` : `in ${Math.round(min / 1440)} days`
+}
+// timeField is a box for a time ahead. The browser reads and shows it in local time.
+const timeField = (label, ms) => {
+  const local = t => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+  return h('input', { type: 'datetime-local', className: 'field', 'aria-label': label, min: local(Date.now()), value: ms ? local(ms) : '' })
+}
+const timeOf = input => (input.value ? new Date(input.value).getTime() : 0)
+
+// askTime returns a time, or null.
+function askTime(now) {
+  return new Promise(ok => {
+    const input = timeField('When it starts', now)
+    input.required = true
+    const box = h('dialog', { className: 'door', onclose: () => { box.remove(); ok(box.returnValue === 'yes' ? timeOf(input) : null) } },
+      h('form', { onsubmit: e => { e.preventDefault(); box.close('yes') } }, h('h2', {}, 'When does it start?'), input,
+        h('button', { className: 'btn primary', type: 'submit' }, 'Save'),
+        h('button', { className: 'btn quiet', type: 'button', onclick: () => box.close() }, 'Cancel')))
+    document.body.append(box)
+    box.showModal()
+  })
+}
 async function endParty(id, name) {
   if (!await sure(`End “${name}”?`, 'It stops for everyone, and its queue and invite link are gone.', 'End the party')) return false
   me = await api('DELETE', `/api/parties/${id}`)
@@ -222,9 +249,10 @@ function home() {
   const name = h('input', { type: 'text', className: 'field', maxLength: 60, placeholder: `${me.name}'s party`, 'aria-label': 'Name of the party (optional)', autocomplete: 'off' })
   const tell = h('input', { type: 'checkbox', checked: localStorage.getItem('discord') === 'yes', onchange: e => localStorage.setItem('discord', e.target.checked ? 'yes' : 'no') })
   const everyone = h('input', { type: 'checkbox', checked: localStorage.getItem('open') === 'yes', onchange: e => localStorage.setItem('open', e.target.checked ? 'yes' : 'no') })
+  const later = timeField('When it starts (optional)')
   const open = async what => {
     const announce = me.discord && tell.checked
-    const r = await api('POST', '/api/parties', { ...(what.link === '' ? {} : what), name: name.value, announce, open: everyone.checked })
+    const r = await api('POST', '/api/parties', { ...(what.link === '' ? {} : what), name: name.value, announce, open: everyone.checked, starts: timeOf(later) })
     if (announce) sessionStorage.setItem('announced', r.announced ? 'yes' : 'no')
     sessionStorage.setItem('joined', r.id)
     location.assign(`/p/${r.id}`)
@@ -234,8 +262,8 @@ function home() {
   const lists = h('div', {})
   const row = p => h('div', { className: 'row' }, h('a', { className: 'open', href: `/p/${p.id}` },
     p.media && art(p.media),
-    h('span', { className: 'txt' }, h('b', {}, p.name), h('small', {}, [p.media ? p.media.title : 'Nothing playing yet', p.mine || p.here ? '' : p.people.join(', ')].filter(Boolean).join(' · '))),
-    p.people.length ? h('span', { className: 'pill good' }, `${p.people.length} here`) : h('span', { className: 'pill' }, 'Empty')),
+    h('span', { className: 'txt' }, h('b', {}, p.name), h('small', {}, [p.starts ? when(p.starts) : '', p.media ? p.media.title : p.starts ? 'Nothing chosen yet' : 'Nothing playing yet', p.mine || p.here || p.starts ? '' : p.people.join(', ')].filter(Boolean).join(' · '))),
+    p.starts ? h('span', { className: 'pill', title: p.coming.join(', ') }, `${p.coming.length} coming`) : p.people.length ? h('span', { className: 'pill good' }, `${p.people.length} here`) : h('span', { className: 'pill' }, 'Empty')),
   p.mine && h('button', { className: 'icon-btn delete', type: 'button', title: 'End this party', 'aria-label': `End ${p.name}`, onclick: attempt(async () => { if (await endParty(p.id, p.name)) home() }) }, icon('x')))
   let shown = ''
   const list = () => {
@@ -272,6 +300,7 @@ function home() {
         ? 'Paste a YouTube link or search Jellyfin, then send the invite link to your friends. Everyone sees the same picture at the same time, each in the app they like.'
         : 'Paste a YouTube link, then send the invite link to your friends. Everyone hears and sees the same thing at the same time.'),
       h('div', { className: 'options' }, h('label', { className: 'named' }, 'Name', name),
+        h('label', { className: 'named', title: 'Leave it empty to start now' }, 'Later', later),
         h('label', { className: 'check' }, everyone, 'Open to everyone signed in'),
         me.discord && h('label', { className: 'check' }, tell, 'Tell everyone on Discord')),
       sent,
@@ -426,6 +455,7 @@ class Party {
       end: h('button', { className: 'btn quiet', type: 'button', hidden: true, onclick: attempt(async () => { if (await endParty(this.id, this.s.name)) location.assign('/') }) }, 'End party'),
       clear: h('button', { className: 'btn quiet', type: 'button', hidden: true, onclick: () => this.act('clear') }, 'Clear'),
       resume: h('button', { className: 'btn primary', type: 'button', hidden: true, onclick: () => this.act('next', { rev: this.s.rev }) }, 'Play what is up next'),
+      plan: h('div', { className: 'plan', hidden: true }),
       mine: watching('Continue here', a => this.take(a.screen)),
       people: h('div', { className: 'list' }), queue: h('div', { className: 'list' }),
       shared: h('input', { type: 'checkbox', onchange: e => this.act('share', { on: e.target.checked }) }),
@@ -441,7 +471,7 @@ class Party {
     main.replaceChildren(h('div', { className: 'party' },
       h('div', { className: 'party-head' }, h('div', { className: 'name' }, u.title, u.rename), h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link'),
         h('button', { className: 'btn quiet', type: 'button', onclick: () => this.leave() }, 'Leave'), u.end),
-      h('div', {}, u.notes, u.mine.box, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
+      h('div', {}, u.plan, u.notes, u.mine.box, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
       h('div', { className: 'side' },
         h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.openRow, u.hereRow)),
         h('section', {}, h('h2', {}, 'Up next', u.clear), u.queue))))
@@ -641,6 +671,7 @@ class Party {
       u.play.replaceChildren(icon(s.playing ? 'pause' : 'play'))
       u.play.setAttribute('aria-label', s.playing ? 'Pause for everyone' : 'Play for everyone')
       u.play.disabled = u.stop.disabled = u.next.disabled = u.seek.disabled = !mayControl
+      if (s.starts) u.play.disabled = s.host !== me.id
       u.seek.max = m.length || 1
       u.length.textContent = m.length ? clip(m.length) : ''
       u.seek.disabled ||= !m.length
@@ -652,15 +683,32 @@ class Party {
     const late = s.playing && !s.running && waitingFor.length
     u.status.hidden = !m || (!late && s.playing && s.running)
     u.status.className = `pill ${late ? 'warn' : ''}`
-    u.status.textContent = late ? `Waiting for ${[...new Set(waitingFor)].join(', ')}` : s.playing ? 'Starting' : 'Paused'
+    u.status.textContent = late ? `Waiting for ${[...new Set(waitingFor)].join(', ')}` : s.playing ? 'Starting' : s.starts ? 'Planned' : 'Paused'
     // One slow person never blocks the others.
     if (film && late && mayControl) this.note('late', 'warn', 'Some people have no app ready. They can join in the middle.', h('button', { className: 'btn', type: 'button', onclick: () => this.act('play') }, 'Start now'))
     else this.note('late')
-    if (m && !s.playing && s.position < 1 && new Set(s.members.map(x => x.user)).size === 1) this.note('alone', 'good', 'Loaded. Send the invite link to your friends, then press play when everyone is here.')
+    if (m && !s.starts && !s.playing && s.position < 1 && new Set(s.members.map(x => x.user)).size === 1) this.note('alone', 'good', 'Loaded. Send the invite link to your friends, then press play when everyone is here.')
     else this.note('alone')
 
     this.queue(mayControl)
     this.time()
+  }
+
+  // plan says when a planned party starts and who comes.
+  plan() {
+    const { s, ui: { plan } } = this, host = s.host === me.id, going = s.going ?? []
+    const key = s.starts ? JSON.stringify([s.starts, soon(s.starts), going, host]) : ''
+    if (key === this.planKey) return
+    this.planKey = key
+    plan.hidden = !key
+    if (!key) return
+    const mine = going.some(g => g.user === me.id)
+    swap(plan,
+      h('div', { className: 'txt' }, h('b', {}, `Starts ${soon(s.starts)}`), h('span', {}, when(s.starts)),
+        h('small', {}, going.length ? `Coming: ${going.map(g => (g.user === me.id ? 'you' : g.name)).join(', ')}` : 'Nobody said they come yet.')),
+      h('button', { className: mine ? 'btn' : 'btn primary', type: 'button', 'aria-pressed': mine ? 'true' : 'false', onclick: () => this.act('coming', { on: !mine }) }, mine ? "I can't come" : "I'm coming"),
+      ...(host ? [h('button', { className: 'btn', type: 'button', onclick: async () => { const at = await askTime(this.s.starts); if (at) this.act('plan', { starts: at }) } }, 'Change the time'),
+        h('button', { className: 'btn', type: 'button', onclick: () => this.act('plan', {}) }, 'Start now')] : []))
   }
 
   // queue is drawn again only when it changed: a click on it isn't lost.
@@ -695,6 +743,7 @@ class Party {
   }
 
   time() {
+    if (this.s) this.plan()
     if (!this.s?.media || this.seekHeld) return
     const p = position(this.s, this.clock.now())
     this.ui.at.textContent = clip(p)

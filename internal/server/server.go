@@ -116,6 +116,7 @@ func (s *Server) Run(ctx context.Context) {
 		go s.checkAccounts(ctx)
 	}
 	go s.keepPosts(ctx)
+	go s.keepPlans(ctx)
 	if s.films != nil {
 		go s.keepNext(ctx)
 		go s.keepApps(ctx)
@@ -130,6 +131,24 @@ func (s *Server) Run(ctx context.Context) {
 		}
 		if err := s.store.Save(); err != nil {
 			s.log.Error("save the parties", "error", err)
+		}
+	}
+}
+
+// keepPlans begins the planned parties when it is time, until ctx ends.
+func (s *Server) keepPlans(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		for _, x := range s.store.Parties() {
+			if x.Due() {
+				s.save()
+			}
 		}
 	}
 }

@@ -31,14 +31,30 @@ type card struct {
 	People []string    `json:"people"`
 	Here   bool        `json:"here"`
 	Mine   bool        `json:"mine"`
+	Starts int64       `json:"starts,omitempty"`
+	Coming []string    `json:"coming"`
+	Going  bool        `json:"going"`
 }
+
+// planned reads a time to begin at. It must be ahead, and not for ever.
+func planned(ms int64) (time.Time, bool) {
+	t := time.UnixMilli(ms)
+	d := time.Until(t)
+	return t, d > 0 && d <= 90*24*time.Hour
+}
+
+const badTime = "Choose a time ahead, within three months."
 
 // parties are someone's own ones, and the others that are open to everyone.
 func (s *Server) parties(who string) (own, open []card) {
 	own, open = []card{}, []card{}
 	for id, x := range s.store.Parties() {
 		st := x.State()
-		v := card{ID: id, Name: st.Name, Media: st.Media, People: []string{}, Mine: st.Host == who}
+		v := card{ID: id, Name: st.Name, Media: st.Media, People: []string{}, Mine: st.Host == who, Starts: st.Starts, Coming: []string{}}
+		for _, g := range st.Going {
+			v.Going = v.Going || g.User == who
+			v.Coming = append(v.Coming, g.Name)
+		}
 		for _, m := range st.Members {
 			v.Here = v.Here || m.User == who
 			if !slices.Contains(v.People, m.Name) {
@@ -46,9 +62,9 @@ func (s *Server) parties(who string) (own, open []card) {
 			}
 		}
 		switch {
-		case v.Here || v.Mine:
+		case v.Here || v.Mine || (v.Going && (v.Starts > 0 || len(v.People) > 0)):
 			own = append(own, v)
-		case st.Open && len(v.People) > 0:
+		case st.Open && (len(v.People) > 0 || v.Starts > 0):
 			open = append(open, v)
 		}
 	}
@@ -150,8 +166,14 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		Then     []string `json:"then"`     // YouTube links to queue after it
 		Announce bool     `json:"announce"` // tell the Discord channel
 		Open     bool     `json:"open"`     // everyone signed in can see it
+		Starts   int64    `json:"starts"`   // when it begins, if planned
 	}
 	if !read(w, r, &in) {
+		return
+	}
+	starts, ok := planned(in.Starts)
+	if in.Starts != 0 && !ok {
+		fail(w, http.StatusBadRequest, badTime)
 		return
 	}
 	p := person(r)
@@ -176,6 +198,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		if in.Position > 0 {
 			_ = x.Seek(p.Subject, in.Position)
 		}
+	}
+	if in.Starts != 0 {
+		_ = x.Plan(p.Subject, starts)
+		_ = x.Coming(p.Subject, p.Name, true)
 	}
 	if in.Open {
 		_ = x.Reveal(p.Subject, true)
@@ -289,6 +315,7 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		On       bool    `json:"on"`
 		Name     string  `json:"name"`
 		Screen   string  `json:"screen"`
+		Starts   int64   `json:"starts"`
 	}
 	if !read(w, r, &in) {
 		return
@@ -317,7 +344,7 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 			x.Leave(in.Member)
 		}
 	case "play", "pause", "seek":
-		if film {
+		if film && st.Starts == 0 {
 			if err = x.May(p.Subject); err == nil {
 				what := in.Do
 				if what == "play" {
@@ -358,6 +385,18 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		err = x.Share(p.Subject, in.On)
 	case "open":
 		err = x.Reveal(p.Subject, in.On)
+	case "plan":
+		var at time.Time // now
+		if in.Starts != 0 {
+			var ok bool
+			if at, ok = planned(in.Starts); !ok {
+				fail(w, http.StatusBadRequest, badTime)
+				return
+			}
+		}
+		err = x.Plan(p.Subject, at)
+	case "coming":
+		err = x.Coming(p.Subject, p.Name, in.On)
 	case "take":
 		if s.films == nil {
 			fail(w, http.StatusNotFound, "Jellyfin isn't connected.")
@@ -381,6 +420,9 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "The queue is full.")
 	case errors.Is(err, room.ErrNothing):
 		fail(w, http.StatusConflict, "Nothing is playing.")
+	case errors.Is(err, room.ErrPlanned):
+		fail(w, http.StatusForbidden, "Only the host can start it early.")
+		return
 	case errors.Is(err, room.ErrBusy):
 		fail(w, http.StatusConflict, "The party plays something already.")
 	case errors.Is(err, jellyfin.ErrNone):

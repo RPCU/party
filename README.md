@@ -64,10 +64,10 @@ A proxy in front must not cut long answers: the page keeps one open.
   value. The key opens the bridge and nothing else in Jellyfin.
 - If people signed in with an older version of Jellyfin Security, their links have
   no issuer: set `PARTY_BRIDGE_PROVIDER` to the plugin's id of the same provider.
-
 - For a "Watch together" button on films and shows in Jellyfin's web page, also give
   Jellyfin `PARTY_URL`, RPCU Party's address. It starts a party with the title, adds
-  it to a party or joins one. Jellyfin's native apps don't show it.
+  it to a party, joins one or plans one for later, and a banner on the home page tells
+  when a party is on. Jellyfin's native apps don't show it.
 
 ### Which account is yours
 

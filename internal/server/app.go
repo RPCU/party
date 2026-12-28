@@ -43,13 +43,15 @@ func (s *Server) app(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Account string `json:"account"`
-		Name    string `json:"name"`
-		Screen  string `json:"screen"`
-		Session string `json:"session"`
-		Item    string `json:"item"`
-		Party   string `json:"party"`
-		Open    bool   `json:"open"`
+		Account  string `json:"account"`
+		Name     string `json:"name"`
+		Screen   string `json:"screen"`
+		Session  string `json:"session"`
+		Item     string `json:"item"`
+		Party    string `json:"party"`
+		Open     bool   `json:"open"`
+		Announce bool   `json:"announce"`
+		Starts   int64  `json:"starts"`
 	}
 	if !read(w, r, &in) {
 		return
@@ -70,7 +72,12 @@ func (s *Server) app(w http.ResponseWriter, r *http.Request) {
 	what := r.PathValue("what")
 	if what == "list" {
 		own, open := s.parties(p.Subject)
-		reply(w, http.StatusOK, map[string]any{"parties": own, "open": open})
+		reply(w, http.StatusOK, map[string]any{"parties": own, "open": open, "discord": s.discord != nil})
+		return
+	}
+	at, ok := planned(in.Starts)
+	if in.Starts != 0 && !ok {
+		fail(w, http.StatusBadRequest, badTime)
 		return
 	}
 	var x *room.Room
@@ -97,8 +104,16 @@ func (s *Server) app(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = x.Reveal(p.Subject, in.Open)
 		_, _ = x.Add(p.Subject, p.Name, list...)
-		x.Begin() // they are in their app: there is no other button to press
-		s.sitIn(r.Context(), id, x, p, in.Screen, in.Session)
+		if in.Starts != 0 {
+			_ = x.Plan(p.Subject, at)
+			_ = x.Coming(p.Subject, p.Name, true)
+		} else {
+			x.Begin() // they are in their app: there is no other button to press
+			s.sitIn(r.Context(), id, x, p, in.Screen, in.Session)
+		}
+		if in.Announce {
+			out["announced"] = s.announce(r.Context(), p, id, x.State(), 0)
+		}
 	case "add":
 		if out["added"], err = x.Add(p.Subject, p.Name, list...); err != nil {
 			fail(w, http.StatusConflict, "The queue is full.")
@@ -111,7 +126,8 @@ func (s *Server) app(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.save()
-	out["name"], out["url"] = x.State().Name, s.cfg.PublicURL+"/p/"+id
+	st := x.State()
+	out["name"], out["starts"], out["url"] = st.Name, st.Starts, s.cfg.PublicURL+"/p/"+id
 	reply(w, http.StatusOK, out)
 }
 

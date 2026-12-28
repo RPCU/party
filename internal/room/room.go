@@ -22,6 +22,7 @@ const (
 	holdWindow = 2 * time.Minute
 	maxQueue   = 100
 	maxLength  = 24 * 60 * 60
+	maxGoing   = 100
 )
 
 // Errors a player can cause.
@@ -31,6 +32,7 @@ var (
 	ErrFull       = errors.New("the queue is full")
 	ErrUnknown    = errors.New("not in this party")
 	ErrBusy       = errors.New("something else plays already")
+	ErrPlanned    = errors.New("only the host starts a planned party early")
 )
 
 // Media is something to play.
@@ -67,6 +69,12 @@ type Member struct {
 	holds []time.Time
 }
 
+// Guest is someone who said they come to a planned party.
+type Guest struct {
+	User string `json:"user"`
+	Name string `json:"name"`
+}
+
 // State is what players and pages get.
 type State struct {
 	ID     string `json:"id"`
@@ -74,7 +82,10 @@ type State struct {
 	Host   string `json:"host"`
 	Shared bool   `json:"shared"`
 	// Open shows the party to everyone who is signed in, not only by its link.
-	Open    bool     `json:"open"`
+	Open bool `json:"open"`
+	// Starts is when a planned party begins by itself (ms). Zero once it did.
+	Starts  int64    `json:"starts,omitempty"`
+	Going   []Guest  `json:"going,omitempty"`
 	Media   *Media   `json:"media"`
 	Queue   []Entry  `json:"queue"`
 	Members []Member `json:"members"`
@@ -160,7 +171,7 @@ func (r *Room) position(t time.Time) float64 {
 
 func (r *Room) snapshot() State {
 	s := r.s
-	s.Queue = slices.Clone(r.s.Queue)
+	s.Queue, s.Going = slices.Clone(r.s.Queue), slices.Clone(r.s.Going)
 	for i := range s.Queue {
 		s.Queue[i].Votes = slices.Clone(s.Queue[i].Votes)
 	}
@@ -216,7 +227,11 @@ func (r *Room) Idle() time.Duration {
 	if len(r.members) > 0 {
 		return 0
 	}
-	return r.now().Sub(r.seen)
+	since := r.seen
+	if t := time.UnixMilli(r.s.Starts); r.s.Starts > 0 && t.After(since) {
+		since = t
+	}
+	return r.now().Sub(since)
 }
 
 // Close stops the party's timer.
@@ -257,6 +272,9 @@ func (r *Room) waited() (bool, time.Duration) {
 
 // settle starts, holds or keeps the media going, then tells everyone.
 func (r *Room) settle() {
+	if r.s.Starts > 0 {
+		r.s.Playing = false
+	}
 	if r.timer != nil {
 		r.timer.Stop()
 		r.timer = nil
@@ -427,10 +445,65 @@ func (r *Room) Play(user string) error { return r.set(user, true) }
 func (r *Room) Begin() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.s.Starts > 0 {
+		return
+	}
 	r.s.Playing = r.s.Media != nil
 	if len(r.members) > 0 {
 		r.settle()
 	}
+}
+
+// Plan lets the party begin by itself at a time, and nothing play before. A zero
+// time begins now.
+func (r *Room) Plan(user string, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if user != r.s.Host {
+		return ErrNotAllowed
+	}
+	if at.IsZero() {
+		r.begin()
+		return nil
+	}
+	if r.s.Playing {
+		return ErrBusy
+	}
+	r.s.Starts = at.UnixMilli()
+	r.settle()
+	return nil
+}
+
+func (r *Room) begin() {
+	r.s.Starts, r.s.Playing = 0, r.s.Media != nil
+	r.seen = r.now() // people have time to come, however long ago it was planned
+	r.settle()
+}
+
+// Due begins a planned party when it is time, and says whether it did.
+func (r *Room) Due() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.s.Starts == 0 || r.now().UnixMilli() < r.s.Starts {
+		return false
+	}
+	r.begin()
+	return true
+}
+
+// Coming notes that someone comes to a planned party, or doesn't after all.
+func (r *Room) Coming(user, name string, on bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.s.Going = slices.DeleteFunc(r.s.Going, func(g Guest) bool { return g.User == user })
+	if on {
+		if len(r.s.Going) >= maxGoing {
+			return ErrFull
+		}
+		r.s.Going = append(r.s.Going, Guest{user, name})
+	}
+	r.settle()
+	return nil
 }
 
 // Pause stops the media for everyone.
@@ -444,6 +517,13 @@ func (r *Room) set(user string, playing bool) error {
 	}
 	if r.s.Media == nil {
 		return ErrNothing
+	}
+	if playing && r.s.Starts > 0 {
+		if user != r.s.Host {
+			return ErrPlanned
+		}
+		r.begin()
+		return nil
 	}
 	if r.s.Playing != playing {
 		r.s.Playing = playing

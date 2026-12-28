@@ -137,3 +137,57 @@ func TestPlaysWithoutSigningInHere(t *testing.T) {
 		t.Fatalf("the account is forgotten while the app is in the party: %v", err)
 	}
 }
+
+func TestPlannedParty(t *testing.T) {
+	c := &channel{}
+	var srv *Server
+	s := demo(t, func(s *Server) { srv, s.discord, s.cfg.PublicURL = s, c, "https://party.test" })
+	in := func(d time.Duration) int64 { return time.Now().Add(d).UnixMilli() }
+	for _, bad := range []int64{in(-time.Hour), in(200 * 24 * time.Hour), -5} {
+		if code, _ := s.call("ann", http.MethodPost, "/api/parties", map[string]any{"starts": bad}); code != http.StatusBadRequest {
+			t.Fatalf("%d: %d", bad, code)
+		}
+	}
+	code, r := s.call("ann", http.MethodPost, "/api/parties", map[string]any{
+		"starts": in(time.Hour), "announce": true, "open": true, "play": true, "link": "https://youtu.be/dQw4w9WgXcQ",
+	})
+	if code != http.StatusOK || len(c.posts) != 1 || c.posts[0].Starts == 0 || c.posts[0].Soon || c.posts[0].Coming != "ann" {
+		t.Fatalf("%d %v %+v", code, r, c.posts)
+	}
+	id := r["id"].(string)
+	if _, l := s.call("bob", http.MethodGet, "/api/parties", nil); !has(l["open"], id) {
+		t.Fatal("people see an open party before it starts")
+	}
+	next, _ := s.join("bob", id, "member-bob")
+	next("state", func(room.State) bool { return true })
+	do := func(what string, more map[string]any) int {
+		more["do"], more["member"] = what, "member-bob"
+		code, _ := s.call("bob", http.MethodPost, "/api/parties/"+id+"/do", more)
+		return code
+	}
+	if do("coming", map[string]any{"on": true}) >= 400 || do("play", map[string]any{}) < 400 || do("plan", map[string]any{}) < 400 {
+		t.Fatal("a guest can only say they come")
+	}
+
+	now, troubles := time.Now(), map[string]trouble{}
+	srv.refreshPosts(t.Context(), now, troubles)
+	if len(c.edits) != 1 || c.edits[0].Coming != "ann, bob" {
+		t.Fatalf("%+v", c.edits)
+	}
+	// Close to the time comes a new message, once, in place of the old one.
+	if err := srv.store.Party(id).Plan("demo-ann", time.Now().Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		now = now.Add(refresh)
+		srv.refreshPosts(t.Context(), now, troubles)
+	}
+	if len(c.posts) != 2 || !c.posts[1].Soon || c.deleted != 1 || len(c.edits) != 1 {
+		t.Fatalf("%+v, %d deleted, %d edits", c.posts, c.deleted, len(c.edits))
+	}
+	_ = srv.store.Party(id).Plan("demo-ann", time.Time{})
+	srv.refreshPosts(t.Context(), now.Add(refresh), troubles)
+	if len(c.edits) != 2 || c.edits[1].Starts != 0 || len(c.posts) != 2 {
+		t.Fatalf("%+v", c.edits)
+	}
+}

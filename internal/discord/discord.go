@@ -50,6 +50,9 @@ type Party struct {
 	Title, By, Art  string // what plays, if anything
 	Next            string // what comes after it
 	More            int    // how many after that
+	Starts          int64  // when a planned party begins (ms), or zero
+	Soon            bool   // that is a few minutes away
+	Coming          string // who said they come
 }
 
 type (
@@ -83,7 +86,17 @@ var escaper = strings.NewReplacer(`\`, `\\`, "*", `\*`, "_", `\_`, "~", `\~`, "`
 	"://", ":\u200b//") // a name is not a link
 
 func build(p Party) payload {
-	text := "**" + escaper.Replace(p.Host) + "** started a party."
+	text, action := "**"+escaper.Replace(p.Host)+"** started a party.", "Join the party"
+	if p.Starts > 0 {
+		// Discord shows each reader their own time zone.
+		at := p.Starts / 1000
+		text = fmt.Sprintf("**%s** plans a party.\n\n🗓️ **<t:%d:F>** (<t:%d:R>)", escaper.Replace(p.Host), at, at)
+		action = "Say you're coming"
+		if p.Soon {
+			text = fmt.Sprintf("⏰ **%s**'s party starts <t:%d:R>.", escaper.Replace(p.Host), at)
+			action = "Join the party"
+		}
+	}
 	if p.Title != "" {
 		text += "\n\n▶️ **" + escaper.Replace(p.Title) + "**"
 		if p.By != "" {
@@ -96,7 +109,10 @@ func build(p Party) payload {
 	if p.More > 0 {
 		text += fmt.Sprintf("\nand %d more in the queue", p.More)
 	}
-	text += "\n\n**[Join the party](" + p.URL + ")**"
+	if p.Starts > 0 && p.Coming != "" {
+		text += "\n\n🙋 Coming: " + escaper.Replace(p.Coming)
+	}
+	text += "\n\n**[" + action + "](" + p.URL + ")**"
 	e := embed{Author: author{"RPCU Party", icon}, Title: "🎉 " + escaper.Replace(p.Name), URL: p.URL, Description: text, Color: color}
 	if strings.HasPrefix(p.Art, "https://") {
 		e.Thumbnail = &image{p.Art}

@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +57,17 @@ func (s *Server) announce(ctx context.Context, p store.Person, id string, st roo
 
 func (s *Server) message(host, id string, st room.State) discord.Party {
 	d := discord.Party{Name: st.Name, Host: host, URL: s.cfg.PublicURL + "/p/" + id, More: len(st.Queue)}
+	if st.Starts > 0 {
+		d.Starts, d.Soon = st.Starts, time.Until(time.UnixMilli(st.Starts)) <= reminder
+		names := []string{}
+		for _, g := range st.Going {
+			names = append(names, g.Name)
+		}
+		if n := len(names); n > 12 {
+			names = append(names[:12], fmt.Sprintf("%d more", n-12))
+		}
+		d.Coming = strings.Join(names, ", ")
+	}
 	if m := st.Media; m != nil {
 		d.Title, d.By, d.Art = m.Title, m.By, m.Art
 	}
@@ -66,9 +79,10 @@ func (s *Server) message(host, id string, st room.State) discord.Party {
 }
 
 const (
-	refresh  = 3 * time.Second // Discord allows more, but a skipped song needs no message
-	patience = time.Minute     // after Discord refused
-	giveUp   = 10              // tries to delete the message of a party that is over
+	reminder = 15 * time.Minute // before a planned party
+	refresh  = 3 * time.Second  // Discord allows more, but a skipped song needs no message
+	patience = time.Minute      // after Discord refused
+	giveUp   = 10               // tries to delete the message of a party that is over
 )
 
 type trouble struct {
@@ -102,6 +116,21 @@ func (s *Server) refreshPosts(ctx context.Context, now time.Time, troubles map[s
 			}
 		}
 		if now.Before(bad.until) {
+			continue
+		}
+		// Nobody hears of a message that only changes: the reminder is a new one.
+		if x != nil && d.Soon && !p.Shown.Soon {
+			m, err := s.discord.Started(ctx, d)
+			if err != nil {
+				s.log.Warn("remind on Discord", "error", err)
+				troubles[id] = trouble{now.Add(patience), bad.tries + 1}
+				continue
+			}
+			s.store.SetPost(id, store.Post{Message: m, Shown: d})
+			delete(troubles, id)
+			if err := s.discord.Delete(ctx, p.Message); err != nil && !errors.Is(err, discord.ErrGone) {
+				s.log.Warn("delete the message before the reminder", "error", err)
+			}
 			continue
 		}
 		err := discord.ErrGone // Discord was switched off
