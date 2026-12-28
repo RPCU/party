@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -13,6 +14,8 @@ using MediaBrowser.Controller.Session;
 using MediaBrowser.Controller.SyncPlay;
 using MediaBrowser.Controller.SyncPlay.PlaybackRequests;
 using MediaBrowser.Controller.SyncPlay.Requests;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Session;
 using MediaBrowser.Model.SyncPlay;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -40,6 +43,15 @@ public record NewGroup([Required] string Session, [Required] string Name);
 
 /// <summary>What to do in a group.</summary>
 public record GroupCommand([Required] string Do, [Required] string Session, Guid Item, long Position);
+
+/// <summary>An audio track or subtitles.</summary>
+public record Track(int Index, string Label);
+
+/// <summary>What someone hears and reads in an app. A list is empty when the app can't be told to change it.</summary>
+public record Tracks(IReadOnlyList<Track> Audio, IReadOnlyList<Track> Subtitles, int? AudioNow, int? SubtitlesNow);
+
+/// <summary>Another track for one app. -1 is no subtitles.</summary>
+public record Choice([Required] string Session, [Required] string Kind, int Index);
 
 /// <summary>Lets RPCU Party in, and nobody else: a key of its own, which opens nothing but these routes.</summary>
 [AttributeUsage(AttributeTargets.Class)]
@@ -143,6 +155,41 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         .Where(s => user != Guid.Empty && s.UserId == user && s.SessionControllers.Any(c => c.IsSessionActive))
         .Select(s => (s, Told: Reports.Of(s.Id)))
         .Select(x => new Device(x.s.Id, x.s.Client, x.s.DeviceName, x.s.NowPlayingItem?.Id, x.s.PlayState?.PositionTicks, x.s.PlayState?.IsPaused ?? false, x.Told?.Position, x.Told?.Age ?? 0));
+
+    /// <summary>The tracks of what an app plays.</summary>
+    [HttpGet("Tracks")]
+    public ActionResult<Tracks> GetTracks([FromQuery, Required] string session)
+    {
+        if (Find(session) is not { NowPlayingItem: { } item } s)
+        {
+            return NotFound();
+        }
+
+        var streams = item.MediaStreams ?? library.GetItemById(item.Id)?.GetMediaStreams() ?? [];
+        IReadOnlyList<Track> List(MediaStreamType type, GeneralCommandType command) => s.SupportedCommands.Contains(command)
+            ? [.. streams.Where(x => x.Type == type).Select(x => new Track(x.Index, x.DisplayTitle ?? x.Language ?? $"Track {x.Index}"))]
+            : [];
+        return new Tracks(
+            List(MediaStreamType.Audio, GeneralCommandType.SetAudioStreamIndex),
+            List(MediaStreamType.Subtitle, GeneralCommandType.SetSubtitleStreamIndex),
+            s.PlayState?.AudioStreamIndex,
+            s.PlayState?.SubtitleStreamIndex);
+    }
+
+    /// <summary>Changes a track in one app.</summary>
+    [HttpPost("Tracks")]
+    public async Task<ActionResult> SetTrack([FromBody] Choice body)
+    {
+        if (Find(body.Session) is not { NowPlayingItem: not null } s || body.Kind is not ("audio" or "subtitles"))
+        {
+            return NotFound();
+        }
+
+        var command = new GeneralCommand { Name = body.Kind == "audio" ? GeneralCommandType.SetAudioStreamIndex : GeneralCommandType.SetSubtitleStreamIndex };
+        command.Arguments["Index"] = body.Index.ToString(CultureInfo.InvariantCulture);
+        await sessions.SendGeneralCommand(string.Empty, s.Id, command, CancellationToken.None).ConfigureAwait(false);
+        return NoContent();
+    }
 
     /// <summary>Films and series someone may watch, the episodes of one series, or one item.</summary>
     [HttpGet("Items")]
@@ -252,12 +299,13 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
                 _ = Clock.Close(groups, sessions, s.Id, id);
                 break;
             case "nudge" or "reopen":
-                if (groups.GetGroup(s, id) is not { State: GroupStateType.Playing } g || !g.Participants.Contains(s.UserName))
+                if (groups.GetGroup(s, id) is not { } g || !g.Participants.Contains(s.UserName)
+                    || !(g.State == GroupStateType.Playing || (g.State == GroupStateType.Paused && body.Do == "reopen")))
                 {
                     return NotFound();
                 }
 
-                _ = body.Do == "nudge" ? Clock.Nudge(groups, sessions, s.Id, id) : Clock.Reopen(groups, sessions, s.Id, id);
+                _ = body.Do == "nudge" ? Clock.Nudge(groups, sessions, s.Id, id) : Clock.Reopen(groups, sessions, s, id);
                 break;
             case "play":
                 Clock.Wait(groups, s, id);

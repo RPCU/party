@@ -12,7 +12,14 @@ Watch or listen together, each in the app they like.
 - Already watching something in a Jellyfin app? The party goes on with it, from
   where you are.
 - The next episode of a show queues itself, after what people picked.
-- A queue with votes, and a party everyone controls or the host alone.
+- A queue where everyone votes for what plays next, and a party everyone controls
+  or the host alone.
+- Who is in sync, late, loading or stuck; the others wait up to 20 s for whoever
+  loads, and "Fix my player" loads your own player again.
+- Reactions over the video, and a remote with big buttons for a phone, with the
+  audio and subtitles of your own Jellyfin app.
+- What you watched together, seen only by those who were there, with a button to
+  continue with the same people.
 - A tickbox at the start posts the invite link in a Discord channel. The message
   then follows the party: what plays, how much is queued, its name. It is
   deleted when the party is over.

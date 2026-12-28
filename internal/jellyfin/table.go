@@ -28,6 +28,10 @@ const (
 	// connection that is too slow would only get worse.
 	recovery  = 15 * time.Second
 	maxNudges = 6
+	// How long everyone waits, once the film runs, for an app that loads or opens
+	// the film again, and how often for the same person in one film.
+	patience = 20 * time.Second
+	maxWaits = 3
 )
 
 // Seat is a person and the app they watch in.
@@ -42,6 +46,11 @@ type Seat struct {
 	// waiting (the app isn't open yet), open, joined, left (in the app itself) or
 	// denied (this account can't see the film).
 	Status string `json:"status"`
+	// Health tells how a joined app does: sync, late, loading, stuck or helping
+	// (it was told to get back in place). Behind is how late it is, in seconds;
+	// less than zero is ahead.
+	Health string `json:"health,omitempty"`
+	Behind int    `json:"behind,omitempty"`
 
 	Devices []Device `json:"-"`
 
@@ -62,6 +71,9 @@ type Seat struct {
 	closed time.Time // when it was told to close this film, to open it afresh
 	moved  bool      // being put in place wasn't enough yet
 	calm   time.Time // leave it alone until then
+	helped time.Time // when it was last helped
+	waits  int       // how often everyone waited for it
+	fix    bool      // its owner asked for help
 }
 
 type table struct {
@@ -78,6 +90,10 @@ type table struct {
 	push    time.Time // when to insist
 	seen    map[string]int64
 	loaded  time.Time // when this film replaced another one
+	ran     bool      // the film has begun to play
+	hold    time.Time // since when everyone waits for holder's app to open again
+	holder  string
+	away    bool // that app has closed the film
 }
 
 // Supervisor looks after every party that plays from Jellyfin.
@@ -227,7 +243,7 @@ func (s *Supervisor) Tick(ctx context.Context, parties map[string]*room.Room) {
 }
 
 func equal(a, b Seat) bool {
-	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status &&
+	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind &&
 		slices.EqualFunc(a.Devices, b.Devices, func(x, y Device) bool { return x.ID == y.ID && x.Name == y.Name })
 }
 
@@ -440,10 +456,12 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 			t.loaded, t.pressed = time.Now(), true
 		}
 		t.rev, t.began, t.state, t.since = st.Rev, false, "", time.Now()
+		t.ran, t.hold = false, time.Time{}
 		clear(t.seen)
 		for _, x := range t.seats {
 			x.tries, x.retry = 0, time.Time{}
 			x.late, x.nudges, x.calm, x.moved, x.closed = 0, 0, time.Time{}, false, time.Time{}
+			x.waits, x.fix, x.Health, x.Behind = 0, false, "", 0
 		}
 	}
 	open, ready, first := []*Seat{}, true, ""
@@ -557,7 +575,7 @@ func (s *Supervisor) afresh(ctx context.Context, t *table, group, film string, n
 	t.mu.Lock()
 	for _, x := range t.seats {
 		for _, d := range x.Devices {
-			if x.Status != "joined" || d.ID != x.session || !strings.HasPrefix(d.App, "Moonfin for Android TV") {
+			if x.Status != "joined" || d.ID != x.session || !opensAfresh(d) {
 				continue
 			}
 			switch {
@@ -647,7 +665,7 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 		t.state, t.since = g.State, now
 	}
 	waited := now.Sub(t.since)
-	push := t.push
+	push, ran := t.push, t.ran
 	on := "" // what the group's first app plays
 	exact, known := g.at(st.Media.ID)
 	if known && g.State != "Idle" {
@@ -685,18 +703,43 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 			t.push = time.Time{}
 			t.mu.Unlock()
 		}
+		t.mu.Lock()
+		t.ran = true
+		if now.Sub(t.hold) > 2*time.Second {
+			t.hold = time.Time{} // someone pressed play
+		}
+		held := !t.hold.IsZero()
+		t.mu.Unlock()
+		if held {
+			return // the pause is on its way
+		}
 		t.room.Sync(rev, true, true, position)
 		if known {
-			s.gather(ctx, t, group, st.Media, exact, now)
+			if waited > 4*time.Second { // apps speak of the pause for a while
+				s.gather(ctx, t, group, st.Media, exact, now)
+			}
 		}
 	case "Paused":
 		if st.Playing && now.Before(push) {
 			return // play was just asked for
 		}
+		if holding, over := t.holding(st.Media.ID, now); holding {
+			t.room.Sync(rev, true, false, position)
+			if over {
+				if err := s.Client.do(ctx, group, session, "resume", "", 0); err != nil {
+					s.Log.Warn("go on after waiting", "error", err)
+				}
+			}
+			return
+		}
 		t.room.Sync(rev, false, false, position)
 	case "Waiting":
 		t.room.Sync(rev, st.Playing, false, position)
-		if st.Playing && (waited > stuck || (!push.IsZero() && now.After(push))) {
+		limit := stuck
+		if ran {
+			limit = patience
+		}
+		if st.Playing && (waited > limit || (!push.IsZero() && now.After(push))) {
 			s.Log.Info("the Jellyfin group hangs, going on without waiting", "party", st.ID)
 			// The first request asks to play, the second not to wait.
 			for range 2 {
@@ -719,51 +762,148 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 	}
 }
 
-// gather puts back in place the apps that aren't where their playing group is:
-// some don't start again after a pause, and Jellyfin never notices.
-func (s *Supervisor) gather(ctx context.Context, t *table, group string, film *room.Media, position float64, now time.Time) {
-	type help struct{ session, app, what string }
-	var todo []help
+// holding tells whether everyone waits for an app that opens the film again, and
+// whether that is over: it did, or took too long.
+func (t *table) holding(film string, now time.Time) (holding, over bool) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.hold.IsZero() {
+		return false, false
+	}
+	over = true // unless that app is still at it
 	for _, x := range t.seats {
-		if x.Status != "joined" || (film.Length > 0 && film.Length-position < 20) {
+		if x.User != t.holder || x.Status != "joined" {
 			continue
 		}
 		for _, d := range x.Devices {
-			if d.ID != x.session || d.Told == nil || !same(d.Playing, film.ID) {
+			if d.ID == x.session {
+				back := same(d.Playing, film)
+				t.away = t.away || !back
+				over = t.away && back
+			}
+		}
+	}
+	over = over || now.Sub(t.hold) > patience
+	if over {
+		t.hold, t.push = time.Time{}, now.Add(eager)
+	}
+	return true, over
+}
+
+// opensAfresh tells the apps that get stuck when an open film is paused, moved
+// and played: Moonfin's player on Android TV.
+func opensAfresh(d Device) bool { return strings.HasPrefix(d.App, "Moonfin for Android TV") }
+
+// gather puts back in place the apps that aren't where their playing group is:
+// some don't start again after a pause, and Jellyfin never notices.
+func (s *Supervisor) gather(ctx context.Context, t *table, group string, film *room.Media, position float64, now time.Time) {
+	type help struct {
+		session, app, what string
+		hold               bool
+	}
+	var todo []help
+	t.mu.Lock()
+	for _, x := range t.seats {
+		if x.Status != "joined" {
+			x.Health, x.Behind = "", 0
+			continue
+		}
+		for _, d := range x.Devices {
+			if d.ID != x.session {
 				continue
 			}
-			age := time.Duration(d.Age) * time.Millisecond
-			at := now.Add(-age)
-			// Only what it said since the group plays, and once.
-			if at.Sub(x.heard) < time.Second/2 || at.Sub(t.since) < 4*time.Second || at.Before(x.calm) {
+			what := x.check(d, film, position, now)
+			if what == "" {
 				continue
 			}
-			frozen := *d.Told == x.told
-			x.heard, x.told = at, *d.Told
-			off := float64(*d.Told)/ticks - (position - age.Seconds())
-			if off < astray && off > -astray {
-				x.late, x.moved = 0, false
-				continue
+			h := help{session: x.session, app: d.App, what: what}
+			if what == "reopen" && t.hold.IsZero() && x.waits < maxWaits && t.canWait(x) {
+				h.hold = true
+				x.waits++
+				t.hold, t.holder, t.away = now, x.User, false
 			}
-			if x.late++; x.late < 2 || x.nudges >= maxNudges {
-				continue
-			}
-			what := "nudge"
-			if frozen || x.moved { // stuck, and it thinks that it plays: only a new player helps
-				what = "reopen"
-			}
-			x.late, x.nudges, x.calm, x.moved = 0, x.nudges+1, now.Add(recovery), what == "nudge"
-			todo = append(todo, help{x.session, d.App, what})
-			s.Log.Info("an app is not where its party is, helping it", "app", d.App, "off", math.Round(off), "how", what)
+			todo = append(todo, h)
+			s.Log.Info("helping an app back in its party", "app", d.App, "behind", x.Behind, "how", what, "everyone waits", h.hold)
 		}
 	}
 	t.mu.Unlock()
 	for _, h := range todo {
+		if h.hold {
+			if err := s.Client.do(ctx, group, h.session, "pause", "", 0); err != nil {
+				s.Log.Warn("wait for an app", "error", err)
+			}
+		}
 		if err := s.Client.do(ctx, group, h.session, h.what, "", 0); err != nil {
 			s.Log.Warn("help an app back in its party", "app", h.app, "error", err)
 		}
 	}
+}
+
+// canWait tells whether pausing for x is worth it: someone else watches, and
+// nobody with an app that a pause can leave stuck.
+func (t *table) canWait(x *Seat) bool {
+	others := false
+	for _, y := range t.seats {
+		if y == x || y.Status != "joined" {
+			continue
+		}
+		others = true
+		for _, d := range y.Devices {
+			if d.ID == y.session && opensAfresh(d) {
+				return false
+			}
+		}
+	}
+	return others
+}
+
+// check notes how a joined app does while its group plays, and says how to help
+// it: "nudge", "reopen" or not at all.
+func (x *Seat) check(d Device, film *room.Media, position float64, now time.Time) string {
+	help := func(what string) string {
+		x.late, x.nudges, x.calm, x.moved, x.helped, x.fix = 0, x.nudges+1, now.Add(recovery), what == "nudge", now, false
+		x.Health = "helping"
+		return what
+	}
+	if x.fix && now.After(x.calm) {
+		return help("reopen")
+	}
+	if !same(d.Playing, film.ID) {
+		if now.After(x.calm) {
+			x.Health, x.Behind = "loading", 0
+		}
+		return ""
+	}
+	if d.Told == nil {
+		return ""
+	}
+	age := time.Duration(d.Age) * time.Millisecond
+	at := now.Add(-age)
+	if at.Sub(x.heard) < time.Second/2 || at.Before(x.helped) {
+		return "" // heard already, or from before it was helped
+	}
+	frozen := *d.Told == x.told
+	off := float64(*d.Told)/ticks - (position - age.Seconds())
+	good := off < astray && off > -astray
+	x.heard, x.told = at, *d.Told
+	if good {
+		x.late, x.moved, x.Health, x.Behind, x.calm = 0, false, "sync", 0, time.Time{}
+		return ""
+	}
+	if at.Before(x.calm) || (film.Length > 0 && film.Length-position < 20) {
+		return ""
+	}
+	x.Health, x.Behind = "late", int(math.Round(-off))
+	if frozen {
+		x.Health = "stuck"
+	}
+	if x.late++; x.late < 2 || x.nudges >= maxNudges {
+		return ""
+	}
+	if frozen || x.moved { // stuck, and it thinks that it plays: only a new player helps
+		return help("reopen")
+	}
+	return help("nudge")
 }
 
 // stop ends the film: the party plays something else.
@@ -793,6 +933,49 @@ func (s *Supervisor) stop(ctx context.Context, t *table) {
 	}
 }
 
+// Fix opens the film again in someone's own app, where the party is: at once, or
+// once the party plays. It tells whether they have an app in it.
+func (s *Supervisor) Fix(id string, r *room.Room, user string) bool {
+	t := s.table(id, r)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, x := range t.seats {
+		if x.User == user && x.Status == "joined" {
+			x.fix = true
+			return true
+		}
+	}
+	return false
+}
+
+// app is the session someone watches in, in a party.
+func (s *Supervisor) app(id, user string) (string, error) {
+	for _, x := range s.Seats(id) {
+		if x.User == user && x.Status == "joined" {
+			return x.session, nil
+		}
+	}
+	return "", ErrNone
+}
+
+// Tracks lists what someone can hear and read in their own app.
+func (s *Supervisor) Tracks(ctx context.Context, id, user string) (Tracks, error) {
+	session, err := s.app(id, user)
+	if err != nil {
+		return Tracks{}, err
+	}
+	return s.Client.tracks(ctx, session)
+}
+
+// Track changes one of them, for this person alone.
+func (s *Supervisor) Track(ctx context.Context, id, user, kind string, index int) error {
+	session, err := s.app(id, user)
+	if err != nil {
+		return err
+	}
+	return s.Client.track(ctx, session, kind, index)
+}
+
 // Control plays, pauses or moves everyone. The party's rules were checked.
 func (s *Supervisor) Control(ctx context.Context, id string, r *room.Room, what string, position float64) error {
 	t := s.table(id, r)
@@ -804,6 +987,7 @@ func (s *Supervisor) Control(ctx context.Context, id string, r *room.Room, what 
 			session = x.session
 		}
 	}
+	t.hold = time.Time{} // whoever it was, they were waited for long enough
 	if what == "resume" {
 		t.push = time.Now().Add(eager)
 		if !began {

@@ -15,7 +15,7 @@ const (
 	// lead is how far ahead a start is set: longer than a command takes to arrive.
 	lead = 600 * time.Millisecond
 	// grace is how long everyone waits for a player that loads.
-	grace = 12 * time.Second
+	grace = 20 * time.Second
 	// A player that made everyone wait maxHolds times within holdWindow is no
 	// longer waited for: it catches up alone.
 	maxHolds   = 3
@@ -83,6 +83,8 @@ type State struct {
 	Shared bool   `json:"shared"`
 	// Open shows the party to everyone who is signed in, not only by its link.
 	Open bool `json:"open"`
+	// Invited are people who were asked to come: they see the party like their own.
+	Invited []Guest `json:"invited,omitempty"`
 	// Starts is when a planned party begins by itself (ms). Zero once it did.
 	Starts  int64    `json:"starts,omitempty"`
 	Going   []Guest  `json:"going,omitempty"`
@@ -172,6 +174,7 @@ func (r *Room) position(t time.Time) float64 {
 func (r *Room) snapshot() State {
 	s := r.s
 	s.Queue, s.Going = slices.Clone(r.s.Queue), slices.Clone(r.s.Going)
+	s.Invited = slices.Clone(r.s.Invited)
 	for i := range s.Queue {
 		s.Queue[i].Votes = slices.Clone(s.Queue[i].Votes)
 	}
@@ -758,6 +761,14 @@ func (r *Room) Share(user string, on bool) error {
 	r.s.Shared = on
 	r.settle()
 	return nil
+}
+
+// Invite notes who was asked to come.
+func (r *Room) Invite(people []Guest) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.s.Invited = slices.Clone(people[:min(len(people), maxGoing)])
+	r.settle()
 }
 
 // Reveal shows the party to everyone who is signed in, or hides it again.

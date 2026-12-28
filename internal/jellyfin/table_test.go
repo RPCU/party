@@ -383,6 +383,9 @@ func TestFrozenApp(t *testing.T) {
 		b.set(func() { b.at, b.told = at, map[string]float64{"a": a, "b": bb} })
 		tb.mu.Lock()
 		tb.since = tb.since.Add(-10 * time.Second)
+		if !tb.hold.IsZero() {
+			tb.hold = tb.hold.Add(-10 * time.Second)
+		}
 		for _, x := range tb.seats {
 			x.heard, x.calm = x.heard.Add(-10*time.Second), x.calm.Add(-13*time.Second)
 		}
@@ -400,6 +403,20 @@ func TestFrozenApp(t *testing.T) {
 	if p := r.Position(); p < 114 || p > 117 {
 		t.Fatalf("the party is at %v, dragged by the frozen app", p)
 	}
+	if !b.did("pause b") || b.state != "Paused" {
+		t.Fatalf("nobody waits for the app: %v", b.log)
+	}
+	b.set(func() { delete(b.told, "b") }) // it closes the film
+	look("joined joined")
+	if st := r.State(); !st.Playing || st.Running || b.did("resume b") {
+		t.Fatalf("%v %v %v", st.Playing, st.Running, b.log)
+	}
+	b.set(func() { b.told["b"] = 115 }) // and has it open again
+	look("joined joined")
+	if !b.did("resume a") && !b.did("resume b") {
+		t.Fatalf("everyone still waits: %v", b.log)
+	}
+	b.set(func() { b.state = "Playing" })
 	said(120, 120, 109) // it plays again, but late
 	said(125, 125, 114)
 	said(130, 130, 119)
@@ -407,6 +424,7 @@ func TestFrozenApp(t *testing.T) {
 		t.Fatalf("not moved: %v", b.log)
 	}
 	for at := 135.0; at < 400; at += 5 {
+		b.set(func() { b.state = "Playing" })
 		said(at, at, 17.7)
 	}
 	n := 0

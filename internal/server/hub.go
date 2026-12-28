@@ -23,6 +23,8 @@ type stream struct {
 	mu      sync.Mutex
 	pending map[string][]byte
 	order   []string
+	extra   [][]byte  // events that don't replace each other
+	spoke   time.Time // the last reaction
 	wake    chan struct{}
 	gone    chan struct{} // closed when another connection takes the place
 }
@@ -47,6 +49,36 @@ func (s *stream) put(kind string, b []byte) {
 	}
 }
 
+// add is send for events that each count, like reactions. Of too many, the
+// oldest are lost.
+func (s *stream) add(kind string, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	if len(s.extra) >= 30 {
+		s.extra = s.extra[1:]
+	}
+	s.extra = append(s.extra, fmt.Appendf(nil, "event: %s\ndata: %s\n\n", kind, b))
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// maySpeak keeps one page from flooding the others.
+func (s *stream) maySpeak() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if time.Since(s.spoke) < 200*time.Millisecond {
+		return false
+	}
+	s.spoke = time.Now()
+	return true
+}
+
 func (s *stream) take() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -54,7 +86,10 @@ func (s *stream) take() []byte {
 	for _, kind := range s.order {
 		out = fmt.Appendf(out, "event: %s\ndata: %s\n\n", kind, s.pending[kind])
 	}
-	s.order = nil
+	for _, b := range s.extra {
+		out = append(out, b...)
+	}
+	s.order, s.extra = nil, nil
 	clear(s.pending)
 	return out
 }

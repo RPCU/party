@@ -314,4 +314,12 @@ export class Player {
   }
 
   retry() { this.sound(); this.prime(true) }
+
+  // reset loads the video from scratch. The others wait as for any loading.
+  reset() {
+    if (!this.yt || !this.s?.media) return
+    this.tell(false)
+    this.failed = undefined
+    this.retry()
+  }
 }

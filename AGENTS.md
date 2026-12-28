@@ -76,3 +76,17 @@ minute of a video.
   `public`, the production cluster, is manual. See hestia.
 - `card.go` answers chat apps that preview a link, without sign-in: never the
   party's name or who is in it.
+- **Everyone always waits** for who loads (user's decision: no switch for it). The
+  room waits `grace` (20 s) for a YouTube player. In Jellyfin, an app that has to
+  reopen the film pauses its group (`table.hold`): the room is then Playing but not
+  Running, and `holding` goes on once the app closed the film and has it again, or
+  after `patience`. At most `maxWaits` per person and film, not when nobody else
+  watches, and not when another Moonfin for Android TV is in the group: a pause can
+  leave that one stuck.
+- `Seat.Health` and `Behind` come from what the app itself reported, never from
+  Jellyfin's guess. Reports from before an app was helped don't count.
+- Reactions go through `stream.add`: `send` keeps only the latest event of a kind.
+- History (`store/history.go`) is only for those who took part. An evening has its
+  own id: the party's id is an invitation and must not come out there.
+- Tracks are changed for the asker's own app only, and only listed when the app
+  says that it takes the command.

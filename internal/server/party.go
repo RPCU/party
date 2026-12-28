@@ -34,6 +34,8 @@ type card struct {
 	Starts int64       `json:"starts,omitempty"`
 	Coming []string    `json:"coming"`
 	Going  bool        `json:"going"`
+	// Invited is set when someone asked this person to come.
+	Invited bool `json:"invited"`
 }
 
 // planned reads a time to begin at. It must be ahead, and not for ever.
@@ -55,6 +57,7 @@ func (s *Server) parties(who string) (own, open []card) {
 			v.Going = v.Going || g.User == who
 			v.Coming = append(v.Coming, g.Name)
 		}
+		v.Invited = slices.ContainsFunc(st.Invited, func(g room.Guest) bool { return g.User == who })
 		for _, m := range st.Members {
 			v.Here = v.Here || m.User == who
 			if !slices.Contains(v.People, m.Name) {
@@ -62,7 +65,7 @@ func (s *Server) parties(who string) (own, open []card) {
 			}
 		}
 		switch {
-		case v.Here || v.Mine || (v.Going && (v.Starts > 0 || len(v.People) > 0)):
+		case v.Here || v.Mine || v.Invited || (v.Going && (v.Starts > 0 || len(v.People) > 0)):
 			own = append(own, v)
 		case st.Open && (len(v.People) > 0 || v.Starts > 0):
 			open = append(open, v)
@@ -316,6 +319,7 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		Name     string  `json:"name"`
 		Screen   string  `json:"screen"`
 		Starts   int64   `json:"starts"`
+		Index    int     `json:"index"`
 	}
 	if !read(w, r, &in) {
 		return
@@ -397,6 +401,22 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		err = x.Plan(p.Subject, at)
 	case "coming":
 		err = x.Coming(p.Subject, p.Name, in.On)
+	case "react":
+		if !slices.Contains(reactions, in.Name) {
+			fail(w, http.StatusBadRequest, "The page sent something unexpected. Reload it.")
+			return
+		}
+		if mine.maySpeak() {
+			s.hub.each(id, func(c *stream) { c.add("react", map[string]string{"emoji": in.Name, "name": p.Name}) })
+		}
+	case "fix":
+		out["now"] = film && s.films.Fix(id, x, p.Subject) && st.Running
+	case "track":
+		if !film || (in.Key != "audio" && in.Key != "subtitles") || in.Index < -1 {
+			err = jellyfin.ErrNone
+			break
+		}
+		err = s.films.Track(r.Context(), id, p.Subject, in.Key, in.Index)
 	case "take":
 		if s.films == nil {
 			fail(w, http.StatusNotFound, "Jellyfin isn't connected.")
@@ -433,6 +453,24 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("command failed", "do", in.Do, "error", err)
 		fail(w, http.StatusBadGateway, "Jellyfin didn't answer. Try again.")
 	}
+}
+
+// reactions are what the page offers.
+var reactions = []string{"😂", "😱", "❤️", "👏", "😢", "🔥"}
+
+// tracks are what someone can hear and read in their own app.
+func (s *Server) tracks(w http.ResponseWriter, r *http.Request) {
+	if s.party(w, r) == nil {
+		return
+	}
+	t := jellyfin.Tracks{}
+	if s.films != nil {
+		var err error
+		if t, err = s.films.Tracks(r.Context(), r.PathValue("id"), person(r).Subject); err != nil && !errors.Is(err, jellyfin.ErrNone) {
+			s.log.Info("ask for the tracks of an app", "error", err)
+		}
+	}
+	reply(w, http.StatusOK, t)
 }
 
 type films struct {

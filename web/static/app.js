@@ -18,6 +18,7 @@ function h(tag, props = {}, ...children) {
 
 const paths = {
   play: 'M7 4.5v15l12-7.5z', pause: 'M8 5v14M16 5v14', stop: 'M6 6h12v12H6z', next: 'M5 5l10 7-10 7zM19 5v14', up: 'M12 19V6M6 12l6-6 6 6',
+  back: 'M4 12a8 8 0 108-8c-2.6 0-4.6 1-6.2 2.8M5.5 3v4h4', ahead: 'M20 12a8 8 0 11-8-8c2.6 0 4.6 1 6.2 2.8M18.5 3v4h-4', phone: 'M8 3h8a1.5 1.5 0 011.5 1.5v15A1.5 1.5 0 0116 21H8a1.5 1.5 0 01-1.5-1.5v-15A1.5 1.5 0 018 3zM11 18h2',
   x: 'M6 6l12 12M18 6L6 18', pen: 'M4 20l1-4L16.5 4.5a2.1 2.1 0 013 3L8 19z', sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M6 6L4.5 4.5M19.5 19.5L18 18M18 6l1.5-1.5M4.5 19.5L6 18M12 8a4 4 0 100 8 4 4 0 000-8z',
   moon: 'M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', small: 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5', sound: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9a4.5 4.5 0 010 6', link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1-1',
 }
@@ -125,6 +126,10 @@ function askTime(now) {
     box.showModal()
   })
 }
+// reactions fly over what plays, for everyone.
+const reactions = ['😂', '😱', '❤️', '👏', '😢', '🔥']
+const reactionNames = { '😂': 'Laugh', '😱': 'Shock', '❤️': 'Love', '👏': 'Applause', '😢': 'Cry', '🔥': 'Fire' }
+
 async function endParty(id, name) {
   if (!await sure(`End “${name}”?`, 'It stops for everyone, and its queue and invite link are gone.', 'End the party')) return false
   me = await api('DELETE', `/api/parties/${id}`)
@@ -262,7 +267,7 @@ function home() {
   const lists = h('div', {})
   const row = p => h('div', { className: 'row' }, h('a', { className: 'open', href: `/p/${p.id}` },
     p.media && art(p.media),
-    h('span', { className: 'txt' }, h('b', {}, p.name), h('small', {}, [p.starts ? when(p.starts) : '', p.media ? p.media.title : p.starts ? 'Nothing chosen yet' : 'Nothing playing yet', p.mine || p.here || p.starts ? '' : p.people.join(', ')].filter(Boolean).join(' · '))),
+    h('span', { className: 'txt' }, h('b', {}, p.name), h('small', {}, [p.invited && !p.here ? "You're invited" : '', p.starts ? when(p.starts) : '', p.media ? p.media.title : p.starts ? 'Nothing chosen yet' : 'Nothing playing yet', p.mine || p.here || p.starts ? '' : p.people.join(', ')].filter(Boolean).join(' · '))),
     p.starts ? h('span', { className: 'pill', title: p.coming.join(', ') }, `${p.coming.length} coming`) : p.people.length ? h('span', { className: 'pill good' }, `${p.people.length} here`) : h('span', { className: 'pill' }, 'Empty')),
   p.mine && h('button', { className: 'icon-btn delete', type: 'button', title: 'End this party', 'aria-label': `End ${p.name}`, onclick: attempt(async () => { if (await endParty(p.id, p.name)) home() }) }, icon('x')))
   let shown = ''
@@ -275,6 +280,31 @@ function home() {
       ...(me.open.length ? [h('h2', { className: 'section' }, 'Open parties'), h('div', { className: 'list' }, me.open.map(row))] : []))
   }
   list()
+  const past = h('div', {})
+  const history = ({ history: all }) => past.replaceChildren(...(all.length ? [
+    h('h2', { className: 'section' }, 'Watched together'),
+    h('div', { className: 'list' }, all.slice(0, history.more ? 30 : 5).map(e => {
+      const m = e.media.at(-1), more = e.media.length - 1
+      return h('div', { className: 'row past' }, art(m),
+        h('span', { className: 'txt' }, h('b', { title: e.media.map(x => x.title).join('\n') }, [m.by && m.kind === 'jellyfin' ? m.by : '', m.title].filter(Boolean).join(' · ')),
+          h('small', {}, [`with ${e.with.join(', ')}`, new Date(e.last).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }), more ? `and ${more} more` : ''].filter(Boolean).join(' · '))),
+        h('button', {
+          className: 'btn', type: 'button', title: `Starts a party and shows it to ${e.with.join(', ')}`, 'aria-label': `Continue ${m.title} together`,
+          onclick: attempt(async ev => {
+            const b = ev.currentTarget
+            b.disabled = true
+            try {
+              const { id } = await api('POST', `/api/history/${e.id}/again`, {})
+              sessionStorage.setItem('joined', id)
+              location.assign(`/p/${id}`)
+            } catch (err) { b.disabled = false; throw err }
+          }),
+        }, m.kind === 'jellyfin' ? 'Continue together' : 'Play again'),
+        h('button', { className: 'icon-btn delete', type: 'button', title: 'Remove from my history', 'aria-label': `Remove ${m.title} from my history`, onclick: attempt(async () => history(await api('DELETE', `/api/history/${e.id}`))) }, icon('x')))
+    })),
+    all.length > 5 && !history.more && h('button', { className: 'btn quiet', type: 'button', onclick: () => { history.more = true; history({ history: all }) } }, `Show all ${all.length}`),
+  ].filter(Boolean) : []))
+  api('GET', '/api/history').then(history, () => {})
   clearInterval(home.timer)
   home.timer = setInterval(async () => {
     mine.look()
@@ -307,7 +337,7 @@ function home() {
       mine.box,
       finder('Start a party', open),
       h('p', { className: 'hint' }, 'You can also start without anything and choose together.')),
-    lists,
+    lists, past,
     ...(me.linked ? [
       h('h2', { className: 'section' }, 'Jellyfin account'),
       h('div', { className: 'list' }, h('div', { className: 'row' },
@@ -387,6 +417,7 @@ class Party {
     this.heard = Date.now()
     for (const kind of ['state', 'films', 'beat']) es.addEventListener(kind, () => { this.heard = Date.now() })
     es.addEventListener('films', e => { this.films = JSON.parse(e.data); this.remember(); this.draw() })
+    es.addEventListener('react', e => { const r = JSON.parse(e.data); this.fly(r.emoji, r.name) })
     es.onerror = async () => {
       if (this.over) return
       this.note('net', 'warn', 'Connection lost. Coming back…')
@@ -440,6 +471,12 @@ class Party {
       name: h('b'), by: h('small'), status: h('span', { className: 'pill' }),
       stop: h('button', { className: 'icon-btn stop', type: 'button', title: 'Stop for everyone', 'aria-label': 'Stop for everyone', onclick: () => this.act('stop') }, icon('stop')),
       next: h('button', { className: 'icon-btn', type: 'button', title: 'Next', 'aria-label': 'Next', onclick: () => this.act('next', { rev: this.s.rev }) }, icon('next')),
+      back: h('button', { className: 'icon-btn jump', type: 'button', title: 'Back 10 seconds', 'aria-label': 'Back 10 seconds', onclick: () => this.jump(-10) }, icon('back'), h('small', {}, '10')),
+      ahead: h('button', { className: 'icon-btn jump', type: 'button', title: 'Ahead 10 seconds', 'aria-label': 'Ahead 10 seconds', onclick: () => this.jump(10) }, icon('ahead'), h('small', {}, '10')),
+      react: h('div', { className: 'react', role: 'group', 'aria-label': 'React' }, reactions.map(e => h('button', { type: 'button', title: reactionNames[e], 'aria-label': reactionNames[e], onclick: () => this.act('react', { name: e }) }, e))),
+      fly: h('div', { className: 'fly', 'aria-hidden': 'true' }),
+      fix: h('button', { className: 'btn', type: 'button', hidden: true, title: 'Loads it again for you alone, where the party is', onclick: () => this.fix() }, 'Fix my player'),
+      remote: h('button', { className: 'btn', type: 'button', hidden: true, onclick: () => this.remote() }, icon('phone'), 'Remote'),
       vol: h('input', { type: 'range', className: 'vol', min: 0, max: 100, 'aria-label': 'Your volume', value: localStorage.getItem('volume') ?? 80, oninput: e => this.player?.setVolume(Number(e.target.value)) }),
       full: h('button', { className: 'icon-btn', type: 'button', onclick: () => this.full(!this.big) }, icon('full')),
       at: h('span', { className: 'num' }, '0:00'), length: h('span', { className: 'num' }),
@@ -463,15 +500,16 @@ class Party {
       here: h('input', { type: 'checkbox', checked: this.here, onchange: e => this.playHere(e.target.checked) }),
     }
     u.bar = h('div', { className: 'bar' },
-      h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.stop, u.next, u.vol, u.full),
-      h('div', { className: 'seek' }, u.at, u.seek, u.length))
+      h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.back, u.ahead, u.stop, u.next, u.vol, u.full),
+      h('div', { className: 'seek' }, u.at, u.seek, u.length),
+      h('div', { className: 'under' }, u.react, u.fix, u.remote))
     u.shareRow = h('label', { className: 'check' }, u.shared, 'Everyone can control')
     u.openRow = h('label', { className: 'check', title: 'Everyone signed in sees this party on the home page, with who is in it, and can join' }, u.open, 'Open to everyone signed in')
     u.hereRow = h('label', { className: 'check' }, u.here, 'Play on this device')
     main.replaceChildren(h('div', { className: 'party' },
       h('div', { className: 'party-head' }, h('div', { className: 'name' }, u.title, u.rename), h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link'),
         h('button', { className: 'btn quiet', type: 'button', onclick: () => this.leave() }, 'Leave'), u.end),
-      h('div', {}, u.plan, u.notes, u.mine.box, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
+      h('div', {}, u.plan, u.notes, u.mine.box, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.fly, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
       h('div', { className: 'side' },
         h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.openRow, u.hereRow)),
         h('section', {}, h('h2', {}, 'Up next', u.clear), u.queue))))
@@ -546,6 +584,75 @@ class Party {
     if (this.s.shared || this.s.host === me.id) return this.act(what, more)
     toast('Only the host controls this party.', true)
     this.player.prime(false)
+  }
+
+  // fly shows a reaction over what plays.
+  fly(emoji, name) {
+    const el = h('span', {}, h('i', {}, emoji), h('small', {}, name))
+    el.style.left = `${8 + Math.random() * 76}%`
+    el.addEventListener('animationend', () => el.remove())
+    setTimeout(() => el.remove(), 5000)
+    this.ui.fly.append(el)
+    while (this.ui.fly.children.length > 24) this.ui.fly.firstChild.remove()
+  }
+
+  jump(by) { return this.act('seek', { position: Math.max(0, position(this.s, this.clock.now()) + by) }) }
+
+  // fix starts the player over: the one on this page, or your Jellyfin app.
+  async fix() {
+    if (this.shown === 'video') { this.player?.reset(); toast('Your player loads again.'); return }
+    this.ui.fix.disabled = true
+    setTimeout(() => { this.ui.fix.disabled = false }, 15000)
+    await attempt(async () => {
+      const { now } = await this.send('fix')
+      toast(now ? 'Your app closes the film and opens it again, where the party is.' : 'Your app opens the film again as soon as the party plays.')
+    })()
+  }
+
+  // remote is the party in big buttons, for a phone in the dark.
+  remote() {
+    if (this.pad) return
+    const big = (name, label, f) => h('button', { type: 'button', className: 'big jump', 'aria-label': label, title: label, onclick: f }, icon(name), h('small', {}, '10'))
+    const pad = this.pad = {
+      title: h('h2'), by: h('p'), at: h('p', { className: 'num' }), status: h('span', { className: 'pill' }),
+      back: big('back', 'Back 10 seconds', () => this.jump(-10)), ahead: big('ahead', 'Ahead 10 seconds', () => this.jump(10)),
+      play: h('button', { type: 'button', className: 'big main', onclick: () => this.act(this.s.playing ? 'pause' : 'play') }),
+      next: h('button', { type: 'button', className: 'btn', onclick: () => this.act('next', { rev: this.s.rev }) }, icon('next'), 'Next'),
+      tracks: h('div', { className: 'tracks' }),
+      fix: h('button', { type: 'button', className: 'btn', onclick: () => this.fix() }, 'Fix my player'),
+    }
+    const box = h('dialog', { className: 'remote', 'aria-label': 'Remote', onclose: () => { clearInterval(pad.timer); box.remove(); this.pad = null } },
+      h('button', { type: 'button', className: 'icon-btn close', 'aria-label': 'Close the remote', onclick: () => box.close() }, icon('x')),
+      pad.title, pad.by, pad.at, pad.status,
+      h('div', { className: 'pads' }, pad.back, pad.play, pad.ahead),
+      h('div', { className: 'react', role: 'group', 'aria-label': 'React' }, reactions.map(e => h('button', { type: 'button', 'aria-label': reactionNames[e], onclick: () => this.act('react', { name: e }) }, e))),
+      pad.tracks, h('div', { className: 'choices' }, pad.next, pad.fix))
+    document.body.append(box)
+    box.showModal()
+    pad.play.focus()
+    this.tracks()
+    pad.timer = setInterval(() => { if (!document.hidden) this.tracks() }, 6000)
+    this.draw()
+  }
+
+  // tracks are the audio and subtitles of your own app: nobody else's change.
+  async tracks() {
+    const { pad } = this
+    if (!pad || this.s?.media?.kind !== 'jellyfin') { pad?.tracks.replaceChildren(); return }
+    const t = await api('GET', `/api/parties/${this.id}/tracks`).catch(() => null)
+    if (!t || this.pad !== pad || pad.tracks.contains(document.activeElement)) return
+    const key = JSON.stringify(t)
+    if (key === pad.key) return
+    pad.key = key
+    const pick = (label, kind, list, now) => list?.length && h('label', { className: 'named' }, label, h('select', {
+      className: 'field', onchange: e => { this.act('track', { key: kind, index: Number(e.target.value) }); e.target.blur() },
+    }, list.map(x => h('option', { value: x.index, selected: x.index === now }, x.label))))
+    const none = { index: -1, label: 'Off' }, now = t.subtitlesNow ?? -1
+    pad.tracks.replaceChildren(...[
+      t.audio?.length > 1 && pick('Audio', 'audio', t.audio, t.audioNow),
+      t.subtitles?.length && pick('Subtitles', 'subtitles', [none, ...t.subtitles], now),
+      (t.audio?.length > 1 || t.subtitles?.length) && h('p', { className: 'hint' }, 'Only in your own app.'),
+    ].filter(Boolean))
   }
 
   async invite() {
@@ -676,20 +783,43 @@ class Party {
       u.length.textContent = m.length ? clip(m.length) : ''
       u.seek.disabled ||= !m.length
     }
+    const mine = this.films?.mine?.status === 'joined'
+    u.fix.hidden = !m || (film ? !mine : !this.here)
+    u.remote.hidden = !m
+    u.back.disabled = u.ahead.disabled = !mayControl || !m?.length
     this.people(film)
+    const seats = this.films?.seats ?? [], slow = seats.filter(x => x.status === 'joined' && ['stuck', 'helping', 'loading'].includes(x.health))
     const waitingFor = film
-      ? (this.films?.seats ?? []).filter(x => !['joined', 'left', 'denied'].includes(x.status)).map(x => (x.user === me.id ? 'you' : x.name))
+      ? (slow.length ? slow : seats.filter(x => !['joined', 'left', 'denied'].includes(x.status))).map(x => (x.user === me.id ? 'you' : x.name))
       : s.members.filter(x => x.state === 'loading').map(x => (x.user === me.id ? 'you' : x.name))
     const late = s.playing && !s.running && waitingFor.length
     u.status.hidden = !m || (!late && s.playing && s.running)
     u.status.className = `pill ${late ? 'warn' : ''}`
-    u.status.textContent = late ? `Waiting for ${[...new Set(waitingFor)].join(', ')}` : s.playing ? 'Starting' : s.starts ? 'Planned' : 'Paused'
+    u.status.textContent = late ? `Waiting for ${[...new Set(waitingFor)].join(', ')}` : s.playing ? (s.position > 1 ? 'Waiting for an app to load' : 'Starting') : s.starts ? 'Planned' : 'Paused'
     // One slow person never blocks the others.
-    if (film && late && mayControl) this.note('late', 'warn', 'Some people have no app ready. They can join in the middle.', h('button', { className: 'btn', type: 'button', onclick: () => this.act('play') }, 'Start now'))
+    const absent = film && !slow.length && seats.some(x => !['joined', 'left', 'denied'].includes(x.status))
+    if (absent && late && mayControl) this.note('late', 'warn', 'Some people have no app ready. They can join in the middle.', h('button', { className: 'btn', type: 'button', onclick: () => this.act('play') }, 'Start now'))
     else this.note('late')
     if (m && !s.starts && !s.playing && s.position < 1 && new Set(s.members.map(x => x.user)).size === 1) this.note('alone', 'good', 'Loaded. Send the invite link to your friends, then press play when everyone is here.')
     else this.note('alone')
 
+    if (this.pad) {
+      const { pad } = this
+      if (!m) pad.title.closest('dialog').close()
+      else {
+        pad.title.textContent = m.title
+        pad.by.textContent = m.by ?? ''
+        pad.play.replaceChildren(icon(s.playing ? 'pause' : 'play'))
+        pad.play.setAttribute('aria-label', s.playing ? 'Pause for everyone' : 'Play for everyone')
+        pad.play.disabled = u.play.disabled
+        pad.next.disabled = u.next.disabled
+        pad.back.disabled = pad.ahead.disabled = u.back.disabled
+        pad.fix.hidden = u.fix.hidden
+        pad.status.hidden = u.status.hidden
+        pad.status.className = u.status.className
+        pad.status.textContent = u.status.textContent
+      }
+    }
     this.queue(mayControl)
     this.time()
   }
@@ -713,20 +843,26 @@ class Party {
 
   // queue is drawn again only when it changed: a click on it isn't lost.
   queue(mayControl) {
-    const { s, ui: u } = this, key = JSON.stringify([s.queue, mayControl])
+    const { s, ui: u } = this, names = new Map(s.members.map(x => [x.user, x.user === me.id ? 'you' : x.name]))
+    const wanted = e => { const known = (e.votes ?? []).map(v => names.get(v)).filter(Boolean); return known.length ? ` · wanted by ${known.join(', ')}` : '' }
+    const key = JSON.stringify([s.queue, mayControl, [...names]])
     if (key === this.queueKey) return
     this.queueKey = key
-    swap(u.queue, ...s.queue.map(e => h('div', { className: 'row' }, art(e),
-      h('span', { className: 'txt' }, h('b', { title: e.title }, e.title), h('small', {}, e.auto ? 'Next episode' : `Added by ${e.addedBy}`)),
-      h('button', { className: 'icon-btn vote', type: 'button', title: 'Vote', 'aria-label': `Vote for ${e.title}`, 'aria-pressed': e.votes?.includes(me.id) ? 'true' : 'false', onclick: () => this.act('vote', { key: e.key }) }, icon('up'), String(e.votes?.length ?? 0)),
+    swap(u.queue, ...s.queue.map(e => h('div', { className: 'row queued' }, art(e),
+      h('span', { className: 'txt' }, h('b', { title: e.title }, e.title), h('small', {}, `${e.auto ? 'Next episode' : `Added by ${e.addedBy}`}${wanted(e)}`)),
+      h('button', { className: 'icon-btn vote', type: 'button', title: e.votes?.includes(me.id) ? 'Take your vote back' : 'Vote to play this sooner', 'aria-label': `Vote for ${e.title}, ${e.votes?.length ?? 0} now`, 'aria-pressed': e.votes?.includes(me.id) ? 'true' : 'false', onclick: () => this.act('vote', { key: e.key }) }, icon('up'), String(e.votes?.length ?? 0)),
       mayControl && h('button', { className: 'icon-btn delete', type: 'button', title: 'Remove', 'aria-label': `Remove ${e.title}`, onclick: () => this.act('remove', { key: e.key }) }, icon('x')))))
-    if (!s.queue.length) u.queue.replaceChildren(h('p', { className: 'hint' }, 'Add more below the player. The most wanted plays first.'))
+    u.queue.append(h('p', { className: 'hint' }, s.queue.length ? 'Vote for what you want: the most wanted plays next.' : 'Everyone can add something below the player, and vote for what plays next.'))
   }
 
   people(film) {
     const labels = {
       ready: ['good', 'In sync'], loading: ['warn', 'Loading'], behind: ['warn', 'Catching up'], watching: ['', 'Here'],
       joined: ['good', 'In sync'], open: ['warn', 'Joining'], waiting: ['warn', 'Opening the app'], none: ['warn', 'Choosing'], account: ['bad', 'No Jellyfin yet'], left: ['', 'Left'], denied: ['bad', "Can't see it"],
+    }
+    const health = x => {
+      const by = Math.abs(x.behind ?? 0)
+      return { late: ['warn', x.behind < 0 ? `${by} s ahead` : `${by} s behind`], loading: ['warn', 'Loading'], stuck: ['bad', 'Stuck'], helping: ['warn', 'Opening again'] }[x.health]
     }
     const order = ['ready', 'behind', 'loading', 'watching']
     const all = new Map()
@@ -736,7 +872,7 @@ class Party {
     }
     if (film) for (const x of this.films?.seats ?? []) all.set(x.user, { ...x, state: x.status })
     this.ui.people.replaceChildren(...[...all.values()].map(x => {
-      const [tone, text] = this.s.media ? labels[x.state] : ['good', 'Here']
+      const [tone, text] = this.s.media ? (x.state === 'joined' && health(x)) || labels[x.state] : ['good', 'Here']
       const where = x.device && x.device !== 'Browser' ? x.device : ''
       return h('div', { className: 'row' }, h('span', { className: 'txt' }, h('b', {}, x.name + (x.user === me.id ? ' (you)' : '')), h('small', {}, [x.user === this.s.host ? 'Host' : '', where].filter(Boolean).join(' · '))), h('span', { className: `pill ${tone}` }, text))
     }))
@@ -747,6 +883,7 @@ class Party {
     if (!this.s?.media || this.seekHeld) return
     const p = position(this.s, this.clock.now())
     this.ui.at.textContent = clip(p)
+    if (this.pad) this.pad.at.textContent = this.s.media.length ? `${clip(p)} / ${clip(this.s.media.length)}` : clip(p)
     this.ui.seek.value = p
     this.ui.seek.setAttribute('aria-valuetext', clip(p))
   }

@@ -295,6 +295,30 @@ func (c *Client) do(ctx context.Context, group, session, what, item string, posi
 	return c.call(ctx, http.MethodPost, "Groups/"+group, in, nil)
 }
 
+// Track is an audio track or subtitles.
+type Track struct {
+	Index int    `json:"index"`
+	Label string `json:"label"`
+}
+
+// Tracks are what someone can hear and read in their app.
+type Tracks struct {
+	Audio        []Track `json:"audio"`
+	Subtitles    []Track `json:"subtitles"`
+	AudioNow     *int    `json:"audioNow"`
+	SubtitlesNow *int    `json:"subtitlesNow"`
+}
+
+func (c *Client) tracks(ctx context.Context, session string) (Tracks, error) {
+	var t Tracks
+	err := c.call(ctx, http.MethodGet, "Tracks?session="+url.QueryEscape(session), nil, &t)
+	return t, err
+}
+
+func (c *Client) track(ctx context.Context, session, kind string, index int) error {
+	return c.call(ctx, http.MethodPost, "Tracks", map[string]any{"Session": session, "Kind": kind, "Index": index}, nil)
+}
+
 func same(a, b string) bool {
 	return strings.EqualFold(strings.ReplaceAll(a, "-", ""), strings.ReplaceAll(b, "-", ""))
 }

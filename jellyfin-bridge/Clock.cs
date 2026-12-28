@@ -101,12 +101,13 @@ internal static class Clock
         => Send(groups, sessions, session, id, SendCommandType.Stop);
 
     /// <summary>
-    /// Makes one app close the film and open it again, playing, where its group is.
+    /// Makes one app close the film and open it again where its group is, playing or not.
     /// Moonfin's player on Android TV can get stuck after pause, seek, play: it says
     /// that it plays, and only a new player does.
     /// </summary>
-    internal static async Task Reopen(ISyncPlayManager groups, ISessionManager sessions, string session, Guid id)
+    internal static async Task Reopen(ISyncPlayManager groups, ISessionManager sessions, SessionInfo app, Guid id)
     {
+        var session = app.Id;
         await Send(groups, sessions, session, id, SendCommandType.Stop).ConfigureAwait(false);
         await Task.Delay(1500).ConfigureAwait(false);
         if (Find(groups, id) is not { } g)
@@ -114,17 +115,18 @@ internal static class Clock
             return;
         }
 
+        var playing = groups.GetGroup(app, id)?.State != GroupStateType.Paused;
         SyncPlayPlayQueueUpdate queue;
         lock (g)
         {
             var now = DateTime.UtcNow;
             var q = g.PlayQueue;
             queue = new(id, new PlayQueueUpdate(
-                PlayQueueUpdateReason.NewPlaylist, now, q.GetPlaylist(), q.PlayingItemIndex, At(g, true, now.AddSeconds(1.5)), true, q.ShuffleMode, q.RepeatMode));
+                PlayQueueUpdateReason.NewPlaylist, now, q.GetPlaylist(), q.PlayingItemIndex, At(g, playing, now.AddSeconds(1.5)), playing, q.ShuffleMode, q.RepeatMode));
         }
 
         // First that the group plays: an app opens the film paused otherwise.
-        var state = new SyncPlayStateUpdate(id, new GroupStateUpdate(GroupStateType.Playing, PlaybackRequestType.Play));
+        var state = new SyncPlayStateUpdate(id, new GroupStateUpdate(playing ? GroupStateType.Playing : GroupStateType.Paused, PlaybackRequestType.Play));
         await sessions.SendSyncPlayGroupUpdate(session, state, CancellationToken.None).ConfigureAwait(false);
         await sessions.SendSyncPlayGroupUpdate(session, queue, CancellationToken.None).ConfigureAwait(false);
     }

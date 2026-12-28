@@ -117,6 +117,7 @@ func (s *Server) Run(ctx context.Context) {
 	}
 	go s.keepPosts(ctx)
 	go s.keepPlans(ctx)
+	go s.keepHistory(ctx)
 	if s.films != nil {
 		go s.keepNext(ctx)
 		go s.keepApps(ctx)
@@ -189,6 +190,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/parties/{id}/events", s.private(s.events))
 	mux.HandleFunc("POST /api/parties/{id}/do", s.private(s.do))
 	mux.HandleFunc("DELETE /api/parties/{id}", s.private(s.end))
+	mux.HandleFunc("GET /api/parties/{id}/tracks", s.private(s.tracks))
+	mux.HandleFunc("GET /api/history", s.private(s.history))
+	mux.HandleFunc("POST /api/history/{id}/again", s.private(s.again))
+	mux.HandleFunc("DELETE /api/history/{id}", s.private(s.forget))
 	mux.HandleFunc("GET /api/films", s.private(s.search))
 	mux.HandleFunc("GET /api/watching", s.private(s.watching))
 	mux.HandleFunc("POST /api/jellyfin", s.browser(s.askLink))
