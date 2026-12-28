@@ -29,6 +29,13 @@ minute of a video.
 - A player only speaks for itself: `hub.owns` checks the member's owner.
 - The party's id is the invitation. Never send it to YouTube (`Referrer-Policy`)
   or write it to a log above Info. Discord only gets it when the host ticks the box.
+- An open party (`State.Open`, host only, off by default) shows its id to everyone
+  signed in, on the home page and in Jellyfin's button, while someone is in it.
+- `/api/app/{what}` is for the plugin's button in Jellyfin's web page: the plugin
+  vouches for the account with the bridge's key. `sitIn` makes the app a member
+  (`app-<subject>`) without our page; `keepApps` drops it once the app left.
+- `PageButton.cs` adds `button.js` to Jellyfin's `index.html` on its way out, when
+  `PARTY_URL` is set. Jellyfin's native apps don't show it.
 - `keepNext` queues the next episode once per media, only in an empty queue:
   without one the party ends with the episode and lets go of everyone's app.
 - `keepPosts` edits the Discord message every few seconds at most, only when it

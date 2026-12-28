@@ -58,6 +58,8 @@ func (j *quickJellyfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	case path == "/PartyBridge/Account" && q.Get("subject") == "sso":
 		io.WriteString(w, `{"Id":"id-sso","Name":"sso"}`)
+	case path == "/PartyBridge/Subject" && q.Get("user") == "id-sso":
+		io.WriteString(w, `{"Subject":"sso"}`)
 	case strings.HasPrefix(path, "/PartyBridge/Users/") && !j.oldPlug:
 		json.NewEncoder(w).Encode(map[string]any{"Name": strings.TrimPrefix(path, "/PartyBridge/Users/id-"), "Works": !j.blocked})
 	case path == "/PartyBridge/Items":

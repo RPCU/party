@@ -69,10 +69,12 @@ type Member struct {
 
 // State is what players and pages get.
 type State struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Host    string   `json:"host"`
-	Shared  bool     `json:"shared"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Host   string `json:"host"`
+	Shared bool   `json:"shared"`
+	// Open shows the party to everyone who is signed in, not only by its link.
+	Open    bool     `json:"open"`
 	Media   *Media   `json:"media"`
 	Queue   []Entry  `json:"queue"`
 	Members []Member `json:"members"`
@@ -674,6 +676,18 @@ func (r *Room) Share(user string, on bool) error {
 		return ErrNotAllowed
 	}
 	r.s.Shared = on
+	r.settle()
+	return nil
+}
+
+// Reveal shows the party to everyone who is signed in, or hides it again.
+func (r *Room) Reveal(user string, on bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if user != r.s.Host {
+		return ErrNotAllowed
+	}
+	r.s.Open = on
 	r.settle()
 	return nil
 }

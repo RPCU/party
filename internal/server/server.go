@@ -118,6 +118,7 @@ func (s *Server) Run(ctx context.Context) {
 	go s.keepPosts(ctx)
 	if s.films != nil {
 		go s.keepNext(ctx)
+		go s.keepApps(ctx)
 	}
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
@@ -164,6 +165,7 @@ func (s *Server) Handler() http.Handler {
 		reply(w, http.StatusOK, map[string]float64{"now": float64(time.Now().UnixMicro()) / 1000})
 	})
 	mux.HandleFunc("GET /api/me", s.private(s.me))
+	mux.HandleFunc("GET /api/parties", s.private(s.list))
 	mux.HandleFunc("POST /api/parties", s.private(s.create))
 	mux.HandleFunc("GET /api/parties/{id}/events", s.private(s.events))
 	mux.HandleFunc("POST /api/parties/{id}/do", s.private(s.do))
@@ -173,6 +175,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/jellyfin", s.browser(s.askLink))
 	mux.HandleFunc("POST /api/jellyfin/check", s.browser(s.checkLink))
 	mux.HandleFunc("DELETE /api/jellyfin", s.browser(s.dropLink))
+
+	// Jellyfin asks for someone who uses the button in its pages.
+	mux.HandleFunc("POST /api/app/{what}", s.app)
 
 	// A program asks for a code, its owner approves it here, the program gets a token.
 	mux.HandleFunc("POST /api/link", s.newLink)

@@ -221,17 +221,50 @@ function watching(label, pick) {
 function home() {
   const name = h('input', { type: 'text', className: 'field', maxLength: 60, placeholder: `${me.name}'s party`, 'aria-label': 'Name of the party (optional)', autocomplete: 'off' })
   const tell = h('input', { type: 'checkbox', checked: localStorage.getItem('discord') === 'yes', onchange: e => localStorage.setItem('discord', e.target.checked ? 'yes' : 'no') })
+  const everyone = h('input', { type: 'checkbox', checked: localStorage.getItem('open') === 'yes', onchange: e => localStorage.setItem('open', e.target.checked ? 'yes' : 'no') })
   const open = async what => {
     const announce = me.discord && tell.checked
-    const r = await api('POST', '/api/parties', { ...(what.link === '' ? {} : what), name: name.value, announce })
+    const r = await api('POST', '/api/parties', { ...(what.link === '' ? {} : what), name: name.value, announce, open: everyone.checked })
     if (announce) sessionStorage.setItem('announced', r.announced ? 'yes' : 'no')
     sessionStorage.setItem('joined', r.id)
     location.assign(`/p/${r.id}`)
   }
   const mine = watching('Continue in a party', a => { sessionStorage.setItem('take', a.screen); return open({}) })
   mine.look()
+  const lists = h('div', {})
+  const row = p => h('div', { className: 'row' }, h('a', { className: 'open', href: `/p/${p.id}` },
+    p.media && art(p.media),
+    h('span', { className: 'txt' }, h('b', {}, p.name), h('small', {}, [p.media ? p.media.title : 'Nothing playing yet', p.mine || p.here ? '' : p.people.join(', ')].filter(Boolean).join(' · '))),
+    p.people.length ? h('span', { className: 'pill good' }, `${p.people.length} here`) : h('span', { className: 'pill' }, 'Empty')),
+  p.mine && h('button', { className: 'icon-btn delete', type: 'button', title: 'End this party', 'aria-label': `End ${p.name}`, onclick: attempt(async () => { if (await endParty(p.id, p.name)) home() }) }, icon('x')))
+  let shown = ''
+  const list = () => {
+    const now = JSON.stringify([me.parties, me.open])
+    if (now === shown) return
+    shown = now
+    lists.replaceChildren(
+      ...(me.parties.length ? [h('h2', { className: 'section' }, 'Your parties'), h('div', { className: 'list' }, me.parties.map(row))] : []),
+      ...(me.open.length ? [h('h2', { className: 'section' }, 'Open parties'), h('div', { className: 'list' }, me.open.map(row))] : []))
+  }
+  list()
   clearInterval(home.timer)
-  home.timer = setInterval(mine.look, 10000)
+  home.timer = setInterval(async () => {
+    mine.look()
+    if (document.hidden) return
+    const r = await api('GET', '/api/parties').catch(() => null)
+    if (r) { Object.assign(me, r); list() }
+  }, 10000)
+  // Jellyfin's button sends here someone whose account we don't know yet.
+  const film = me.jellyfin && new URLSearchParams(location.search).get('film')
+  const sent = film && h('div', { className: 'sent' }, h('button', {
+    className: 'btn primary', type: 'button',
+    onclick: attempt(async () => {
+      try { await open({ item: film }) } catch (e) {
+        if (!e.link) throw e
+        sent.replaceChildren(...noAccount(() => open({ item: film })))
+      }
+    }),
+  }, 'Start with what you chose in Jellyfin'))
   main.replaceChildren(
     h('section', { className: 'start' },
       h('h1', {}, 'Watch or listen together'),
@@ -239,16 +272,13 @@ function home() {
         ? 'Paste a YouTube link or search Jellyfin, then send the invite link to your friends. Everyone sees the same picture at the same time, each in the app they like.'
         : 'Paste a YouTube link, then send the invite link to your friends. Everyone hears and sees the same thing at the same time.'),
       h('div', { className: 'options' }, h('label', { className: 'named' }, 'Name', name),
+        h('label', { className: 'check' }, everyone, 'Open to everyone signed in'),
         me.discord && h('label', { className: 'check' }, tell, 'Tell everyone on Discord')),
+      sent,
       mine.box,
       finder('Start a party', open),
       h('p', { className: 'hint' }, 'You can also start without anything and choose together.')),
-    ...(me.parties.length ? [h('h2', { className: 'section' }, 'Your parties')] : []),
-    h('div', { className: 'list' }, me.parties.map(p => h('div', { className: 'row' }, h('a', { className: 'open', href: `/p/${p.id}` },
-      p.media && art(p.media),
-      h('span', { className: 'txt' }, h('b', {}, p.name), h('small', {}, p.media ? p.media.title : 'Nothing playing yet')),
-      p.people.length ? h('span', { className: 'pill good' }, `${p.people.length} here`) : h('span', { className: 'pill' }, 'Empty')),
-      p.mine && h('button', { className: 'icon-btn delete', type: 'button', title: 'End this party', 'aria-label': `End ${p.name}`, onclick: attempt(async () => { if (await endParty(p.id, p.name)) home() }) }, icon('x'))))),
+    lists,
     ...(me.linked ? [
       h('h2', { className: 'section' }, 'Jellyfin account'),
       h('div', { className: 'list' }, h('div', { className: 'row' },
@@ -399,19 +429,21 @@ class Party {
       mine: watching('Continue here', a => this.take(a.screen)),
       people: h('div', { className: 'list' }), queue: h('div', { className: 'list' }),
       shared: h('input', { type: 'checkbox', onchange: e => this.act('share', { on: e.target.checked }) }),
+      open: h('input', { type: 'checkbox', onchange: e => this.act('open', { on: e.target.checked }) }),
       here: h('input', { type: 'checkbox', checked: this.here, onchange: e => this.playHere(e.target.checked) }),
     }
     u.bar = h('div', { className: 'bar' },
       h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.stop, u.next, u.vol, u.full),
       h('div', { className: 'seek' }, u.at, u.seek, u.length))
     u.shareRow = h('label', { className: 'check' }, u.shared, 'Everyone can control')
+    u.openRow = h('label', { className: 'check', title: 'Everyone signed in sees this party on the home page, with who is in it, and can join' }, u.open, 'Open to everyone signed in')
     u.hereRow = h('label', { className: 'check' }, u.here, 'Play on this device')
     main.replaceChildren(h('div', { className: 'party' },
       h('div', { className: 'party-head' }, h('div', { className: 'name' }, u.title, u.rename), h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link'),
         h('button', { className: 'btn quiet', type: 'button', onclick: () => this.leave() }, 'Leave'), u.end),
       h('div', {}, u.notes, u.mine.box, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
       h('div', { className: 'side' },
-        h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.hereRow)),
+        h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.openRow, u.hereRow)),
         h('section', {}, h('h2', {}, 'Up next', u.clear), u.queue))))
     const told = sessionStorage.getItem('announced')
     sessionStorage.removeItem('announced')
@@ -601,7 +633,8 @@ class Party {
     u.vol.hidden = film || !this.here
     u.hereRow.hidden = film
     u.shared.checked = s.shared
-    u.shared.disabled = s.host !== me.id
+    u.shared.disabled = u.open.disabled = s.host !== me.id
+    u.open.checked = s.open
     if (m) {
       u.name.textContent = m.title
       u.by.textContent = m.by ?? ''

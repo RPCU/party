@@ -6,6 +6,8 @@ package jellyfin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,6 +118,22 @@ func (c *Client) Account(ctx context.Context, issuer, subject string) (Account, 
 	var a Account
 	err := c.call(ctx, http.MethodGet, "Account?"+url.Values{"issuer": {issuer}, "subject": {subject}}.Encode(), nil, &a)
 	return a, err
+}
+
+// Subject finds who an account is at the provider, the other way round.
+func (c *Client) Subject(ctx context.Context, issuer, account string) (string, error) {
+	var a struct{ Subject string }
+	err := c.call(ctx, http.MethodGet, "Subject?"+url.Values{"issuer": {issuer}, "user": {account}}.Encode(), nil, &a)
+	if err == nil && a.Subject == "" {
+		err = ErrNone
+	}
+	return a.Subject, err
+}
+
+// Is checks the bridge's key, for what the bridge asks of us.
+func (c *Client) Is(key string) bool {
+	a, b := sha256.Sum256([]byte(key)), sha256.Sum256([]byte(c.key))
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
 // User tells an account's name today, and whether it still works. ErrNone comes

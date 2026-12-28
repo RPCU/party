@@ -1,6 +1,7 @@
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.MediaInfo;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
@@ -57,10 +58,12 @@ public sealed class PairedFiles : IResultFilter
     }
 }
 
-/// <summary>Adds <see cref="PairedFiles"/> to Jellyfin's API.</summary>
+/// <summary>Adds <see cref="PairedFiles"/> to Jellyfin's API, and the button to its pages.</summary>
 public sealed class Registrator : IPluginServiceRegistrator
 {
     /// <inheritdoc />
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost) =>
-        serviceCollection.AddSingleton<IConfigureOptions<MvcOptions>>(new ConfigureOptions<MvcOptions>(o => o.Filters.Add<PairedFiles>()));
+        serviceCollection
+            .AddSingleton<IConfigureOptions<MvcOptions>>(new ConfigureOptions<MvcOptions>(o => o.Filters.Add<PairedFiles>()))
+            .AddSingleton<IStartupFilter, PageButton>();
 }

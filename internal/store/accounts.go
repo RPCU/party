@@ -2,6 +2,7 @@ package store
 
 import (
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/RPCU/party/internal/jellyfin"
@@ -126,8 +127,12 @@ func (s *Store) tidy() {
 		return !linked[subject] && time.Since(a.SignedIn) > trust
 	})
 	// A link stays however long its owner is away. A sign-in goes with its account.
+	watch := map[string]bool{} // in a party from Jellyfin, maybe without ever signing in here
+	for _, a := range s.apps {
+		watch[a.Who.Subject] = true
+	}
 	maps.DeleteFunc(s.jellyfin, func(subject string, _ jellyfin.Account) bool {
-		return jellyfin.IsSubject(subject) && s.accounts[subject] == nil
+		return jellyfin.IsSubject(subject) && s.accounts[subject] == nil && !watch[subject]
 	})
 }
 
@@ -161,4 +166,46 @@ func (s *Store) DropJellyfin(subject string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.jellyfin, subject)
+}
+
+// Owner is who linked a Jellyfin account, if anyone.
+func (s *Store) Owner(account string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for subject, a := range s.jellyfin {
+		if !jellyfin.IsSubject(subject) && jellyfin.Subject(a.ID) == jellyfin.Subject(account) {
+			return subject, true
+		}
+	}
+	return "", false
+}
+
+// Cut tells whether the provider refuses someone's account.
+func (s *Store) Cut(subject string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.accounts[subject]
+	return a != nil && a.Blocked.After(a.SignedIn)
+}
+
+// Apps are the Jellyfin apps in a party on their own.
+func (s *Store) Apps() []App {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.apps)
+}
+
+// SetApp remembers one. A person has one at a time.
+func (s *Store) SetApp(a App) {
+	s.DropApp(a.Who.Subject)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apps = append(s.apps, a)
+}
+
+// DropApp forgets someone's.
+func (s *Store) DropApp(subject string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apps = slices.DeleteFunc(s.apps, func(a App) bool { return a.Who.Subject == subject })
 }

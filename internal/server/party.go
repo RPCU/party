@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,33 +24,52 @@ var (
 	itemID   = regexp.MustCompile(`^[0-9a-fA-F-]{32,36}$`)
 )
 
-// me is the home page: who you are, your parties and your programs.
-func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	type party struct {
-		ID     string      `json:"id"`
-		Name   string      `json:"name"`
-		Media  *room.Media `json:"media"`
-		People []string    `json:"people"`
-		Here   bool        `json:"here"`
-		Mine   bool        `json:"mine"`
-	}
-	p, parties := person(r), []party{}
+type card struct {
+	ID     string      `json:"id"`
+	Name   string      `json:"name"`
+	Media  *room.Media `json:"media"`
+	People []string    `json:"people"`
+	Here   bool        `json:"here"`
+	Mine   bool        `json:"mine"`
+}
+
+// parties are someone's own ones, and the others that are open to everyone.
+func (s *Server) parties(who string) (own, open []card) {
+	own, open = []card{}, []card{}
 	for id, x := range s.store.Parties() {
 		st := x.State()
-		v := party{ID: id, Name: st.Name, Media: st.Media, People: []string{}, Mine: st.Host == p.Subject}
+		v := card{ID: id, Name: st.Name, Media: st.Media, People: []string{}, Mine: st.Host == who}
 		for _, m := range st.Members {
-			v.Here = v.Here || m.User == p.Subject
+			v.Here = v.Here || m.User == who
 			if !slices.Contains(v.People, m.Name) {
 				v.People = append(v.People, m.Name)
 			}
 		}
-		if v.Here || v.Mine {
-			parties = append(parties, v)
+		switch {
+		case v.Here || v.Mine:
+			own = append(own, v)
+		case st.Open && len(v.People) > 0:
+			open = append(open, v)
 		}
 	}
-	slices.SortFunc(parties, func(a, b party) int {
-		return cmp.Or(len(b.People)-len(a.People), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
-	})
+	for _, l := range [][]card{own, open} {
+		slices.SortFunc(l, func(a, b card) int {
+			return cmp.Or(len(b.People)-len(a.People), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+		})
+	}
+	return own, open
+}
+
+// list is what the home page asks for again and again.
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	own, open := s.parties(person(r).Subject)
+	reply(w, http.StatusOK, map[string]any{"parties": own, "open": open})
+}
+
+// me is the home page: who you are, your parties and your programs.
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	p := person(r)
+	own, open := s.parties(p.Subject)
 	// Only a linked account can be unlinked: not the one someone signs in with.
 	linked, _ := s.store.Jellyfin(p.Subject)
 	if jellyfin.IsSubject(p.Subject) {
@@ -59,7 +79,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		"linked": linked.Name,
 		"id":     p.Subject, "name": p.Name, "demo": s.cfg.Demo, "jellyfin": s.films != nil, "jellyfinUrl": s.cfg.JellyfinPublic,
 		"discord": s.discord != nil,
-		"url":     s.cfg.PublicURL, "parties": parties, "devices": s.store.Devices(p.Subject),
+		"url":     s.cfg.PublicURL, "parties": own, "open": open, "devices": s.store.Devices(p.Subject),
 	})
 }
 
@@ -129,6 +149,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		Play     bool     `json:"play"`     // without waiting for a click
 		Then     []string `json:"then"`     // YouTube links to queue after it
 		Announce bool     `json:"announce"` // tell the Discord channel
+		Open     bool     `json:"open"`     // everyone signed in can see it
 	}
 	if !read(w, r, &in) {
 		return
@@ -155,6 +176,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		if in.Position > 0 {
 			_ = x.Seek(p.Subject, in.Position)
 		}
+	}
+	if in.Open {
+		_ = x.Reveal(p.Subject, true)
 	}
 	if in.Play {
 		x.Begin()
@@ -223,7 +247,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	q, p, id := r.URL.Query(), person(r), r.PathValue("id")
 	member := q.Get("member")
-	if !memberID.MatchString(member) {
+	if !memberID.MatchString(member) || strings.HasPrefix(member, "app-") { // see sitIn
 		fail(w, http.StatusBadRequest, "The page sent something unexpected. Reload it.")
 		return
 	}
@@ -332,6 +356,8 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		err = x.Rename(p.Subject, short(in.Name, p.Name+"'s party", 60))
 	case "share":
 		err = x.Share(p.Subject, in.On)
+	case "open":
+		err = x.Reveal(p.Subject, in.On)
 	case "take":
 		if s.films == nil {
 			fail(w, http.StatusNotFound, "Jellyfin isn't connected.")

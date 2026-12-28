@@ -63,6 +63,13 @@ type Post struct {
 	Shown   discord.Party `json:"shown"`
 }
 
+// App is a Jellyfin app that is in a party without the page being open.
+type App struct {
+	Party  string `json:"party"`
+	Who    Person `json:"who"`
+	Screen string `json:"screen"`
+}
+
 type link struct {
 	secret, name string
 	who          *Person
@@ -78,6 +85,7 @@ type file struct {
 	Posts    map[string]Post      `json:"posts,omitempty"` // by party
 	// Jellyfin has the accounts that people linked or sign in with, by subject.
 	Jellyfin map[string]jellyfin.Account `json:"jellyfin,omitempty"`
+	Apps     []App                       `json:"apps,omitempty"`
 }
 
 // Store is safe for concurrent use.
@@ -92,6 +100,7 @@ type Store struct {
 	ended    map[string]time.Time
 	posts    map[string]Post
 	jellyfin map[string]jellyfin.Account
+	apps     []App
 
 	written []byte
 	Changed func(id string, s room.State)
@@ -126,7 +135,7 @@ func Open(path string, changed func(string, room.State)) (*Store, error) {
 	for _, p := range f.Parties {
 		s.rooms[p.ID] = room.Restore(p, time.Now, s.tell(p.ID))
 	}
-	s.devices = f.Devices
+	s.devices, s.apps = f.Devices, f.Apps
 	if f.Accounts != nil {
 		s.accounts = f.Accounts
 	}
@@ -243,7 +252,7 @@ func (s *Store) Save() error {
 	})
 	s.devices = slices.DeleteFunc(s.devices, func(d Device) bool { return time.Since(d.Used) > tokenIdle })
 	s.tidy()
-	f.Devices, f.Accounts, f.Ended, f.Posts, f.Jellyfin = s.devices, s.accounts, s.ended, s.posts, s.jellyfin
+	f.Devices, f.Accounts, f.Ended, f.Posts, f.Jellyfin, f.Apps = s.devices, s.accounts, s.ended, s.posts, s.jellyfin, s.apps
 	for code, l := range s.links {
 		if time.Now().After(l.until) {
 			delete(s.links, code)

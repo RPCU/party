@@ -42,6 +42,7 @@ type Seat struct {
 	tries   int
 	retry   time.Time
 	asked   string // the film that denied is about
+	exact   string // the session to take among apps with one name
 	denied  bool   // the account can't see it
 	changed int    // how often the account was changed
 }
@@ -238,6 +239,11 @@ func (s *Supervisor) Seats(id string) []Seat {
 
 // Choose sets the app someone watches in: a device's name, or nothing.
 func (s *Supervisor) Choose(ctx context.Context, id string, r *room.Room, user, name, want string) {
+	s.ChooseSession(ctx, id, r, user, name, want, "")
+}
+
+// ChooseSession is Choose for one app among several with the same name.
+func (s *Supervisor) ChooseSession(ctx context.Context, id string, r *room.Room, user, name, want, exact string) {
 	t := s.table(id, r)
 	t.mu.Lock()
 	seat := t.seat(user, name)
@@ -249,7 +255,7 @@ func (s *Supervisor) Choose(ctx context.Context, id string, r *room.Room, user, 
 	if want != "" {
 		seat.Status = "waiting"
 	}
-	seat.session, seat.Device = "", ""
+	seat.session, seat.Device, seat.exact = "", "", exact
 	t.mu.Unlock()
 	if session != "" && group != "" {
 		if err := s.Client.do(ctx, group, session, "leave", "", 0); err != nil {
@@ -370,7 +376,7 @@ func (s *Supervisor) look(ctx context.Context, t *table, film string) {
 			}
 			var pick *Device
 			for i, d := range devices {
-				if d.ID == x.session || (pick == nil && d.Name == x.Want) {
+				if d.ID == x.session || (x.session == "" && d.ID == x.exact) || (pick == nil && d.Name == x.Want) {
 					pick = &devices[i]
 				}
 			}

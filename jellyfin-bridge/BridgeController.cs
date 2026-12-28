@@ -68,6 +68,28 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
 
     private SessionInfo? Find(string id) => sessions.Sessions.FirstOrDefault(s => s.Id == id && s.UserId != Guid.Empty);
 
+    /// <summary>The sign-in linked to an account: Account, the other way round.</summary>
+    [HttpGet("Subject")]
+    public ActionResult<object> GetSubject([FromQuery, Required] string issuer, [FromQuery, Required] Guid user)
+    {
+        var file = new FileInfo(Path.Combine(paths.PluginConfigurationsPath, "TwoFactorAuth", "users", user + ".json"));
+        try
+        {
+            using var doc = JsonDocument.Parse(file.Exists ? System.IO.File.ReadAllBytes(file.FullName) : "{}"u8.ToArray());
+            if (doc.RootElement.TryGetProperty("SsoLinks", out var links) && links.ValueKind == JsonValueKind.Array
+                && links.EnumerateArray().FirstOrDefault(l => Text(l, "Subject").Length > 0 && From(l, issuer)) is { ValueKind: JsonValueKind.Object } link)
+            {
+                return new { Subject = Text(link, "Subject") };
+            }
+        }
+        catch (Exception e) when (e is JsonException or IOException)
+        {
+            // being written: the next call reads it
+        }
+
+        return NotFound();
+    }
+
     /// <summary>The account linked to a sign-in, as the Jellyfin Security plugin wrote it down.</summary>
     [HttpGet("Account")]
     public ActionResult<Account> GetAccount([FromQuery, Required] string issuer, [FromQuery, Required] string subject)
@@ -97,13 +119,13 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         }
 
         return NotFound();
-
-        static bool From(JsonElement link, string issuer) => Text(link, "Issuer") is { Length: > 0 } known
-            ? known.TrimEnd('/') == issuer.TrimEnd('/')
-            : Provider.Length > 0 && Text(link, "ProviderId") == Provider;
-
-        static string Text(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : string.Empty;
     }
+
+    private static bool From(JsonElement link, string issuer) => Text(link, "Issuer") is { Length: > 0 } known
+        ? known.TrimEnd('/') == issuer.TrimEnd('/')
+        : Provider.Length > 0 && Text(link, "ProviderId") == Provider;
+
+    private static string Text(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : string.Empty;
 
     /// <summary>One account. An older bridge answers 404 here, so a deleted account doesn't.</summary>
     [HttpGet("Users/{id:guid}")]

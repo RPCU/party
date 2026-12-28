@@ -104,6 +104,7 @@ svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-widt
 
 @media (prefers-reduced-motion: reduce) { *, ::before { animation-duration: .01s !important; transition: none !important; } }
 
+.sent { margin: 14px 0; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 550; white-space: nowrap;
   color: var(--tone, var(--dim)); background: color-mix(in srgb, var(--tone, var(--dim)) 13%, transparent); }
 .good { --tone: var(--good); } .bad { --tone: var(--bad); } .warn { --tone: var(--warn); }
