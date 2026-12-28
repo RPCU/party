@@ -90,3 +90,8 @@ minute of a video.
   own id: the party's id is an invitation and must not come out there.
 - Tracks are changed for the asker's own app only, and only listed when the app
   says that it takes the command.
+- **Tracks are kept for a show** (`jellyfin/taste.go`, `store/taste.go`), for each
+  person, by language, title and forced: never by index, episodes differ. `tune`
+  sets them once the app has the episode open, at most `maxTunes` times. A track
+  changed in the app itself, seen twice, becomes the new choice: never fight the
+  person. After a reopen the app has its own choice again, so tuning starts over.

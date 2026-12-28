@@ -297,8 +297,11 @@ func (c *Client) do(ctx context.Context, group, session, what, item string, posi
 
 // Track is an audio track or subtitles.
 type Track struct {
-	Index int    `json:"index"`
-	Label string `json:"label"`
+	Index    int    `json:"index"`
+	Label    string `json:"label"`
+	Language string `json:"language,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Forced   bool   `json:"forced,omitempty"`
 }
 
 // Tracks are what someone can hear and read in their app.
@@ -307,6 +310,8 @@ type Tracks struct {
 	Subtitles    []Track `json:"subtitles"`
 	AudioNow     *int    `json:"audioNow"`
 	SubtitlesNow *int    `json:"subtitlesNow"`
+	// Show is the series, if it is one: what is chosen counts for all of it.
+	Show string `json:"show,omitempty"`
 }
 
 func (c *Client) tracks(ctx context.Context, session string) (Tracks, error) {

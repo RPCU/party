@@ -45,10 +45,10 @@ public record NewGroup([Required] string Session, [Required] string Name);
 public record GroupCommand([Required] string Do, [Required] string Session, Guid Item, long Position);
 
 /// <summary>An audio track or subtitles.</summary>
-public record Track(int Index, string Label);
+public record Track(int Index, string Label, string? Language, string? Title, bool Forced);
 
-/// <summary>What someone hears and reads in an app. A list is empty when the app can't be told to change it.</summary>
-public record Tracks(IReadOnlyList<Track> Audio, IReadOnlyList<Track> Subtitles, int? AudioNow, int? SubtitlesNow);
+/// <summary>What someone hears and reads in an app, and the series it is from. A list is empty when the app can't be told to change it.</summary>
+public record Tracks(IReadOnlyList<Track> Audio, IReadOnlyList<Track> Subtitles, int? AudioNow, int? SubtitlesNow, Guid? Show);
 
 /// <summary>Another track for one app. -1 is no subtitles.</summary>
 public record Choice([Required] string Session, [Required] string Kind, int Index);
@@ -167,13 +167,14 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
 
         var streams = item.MediaStreams ?? library.GetItemById(item.Id)?.GetMediaStreams() ?? [];
         IReadOnlyList<Track> List(MediaStreamType type, GeneralCommandType command) => s.SupportedCommands.Contains(command)
-            ? [.. streams.Where(x => x.Type == type).Select(x => new Track(x.Index, x.DisplayTitle ?? x.Language ?? $"Track {x.Index}"))]
+            ? [.. streams.Where(x => x.Type == type).Select(x => new Track(x.Index, x.DisplayTitle ?? x.Language ?? $"Track {x.Index}", x.Language, x.Title, x.IsForced))]
             : [];
         return new Tracks(
             List(MediaStreamType.Audio, GeneralCommandType.SetAudioStreamIndex),
             List(MediaStreamType.Subtitle, GeneralCommandType.SetSubtitleStreamIndex),
             s.PlayState?.AudioStreamIndex,
-            s.PlayState?.SubtitleStreamIndex);
+            s.PlayState?.SubtitleStreamIndex,
+            item.SeriesId);
     }
 
     /// <summary>Changes a track in one app.</summary>

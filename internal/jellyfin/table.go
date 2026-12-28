@@ -74,6 +74,7 @@ type Seat struct {
 	helped time.Time // when it was last helped
 	waits  int       // how often everyone waited for it
 	fix    bool      // its owner asked for help
+	tune   tuning
 }
 
 type table struct {
@@ -105,6 +106,9 @@ type Supervisor struct {
 	Log    *slog.Logger
 	// Changed is called when a party's seats changed.
 	Changed func(party string, seats []Seat)
+	// Taste is what someone chose to hear and read in a show, and Keep keeps it.
+	Taste func(user, show string) Taste
+	Keep  func(user, show string, t Taste)
 
 	mu     sync.Mutex
 	tables map[string]*table
@@ -462,6 +466,7 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 			x.tries, x.retry = 0, time.Time{}
 			x.late, x.nudges, x.calm, x.moved, x.closed = 0, 0, time.Time{}, false, time.Time{}
 			x.waits, x.fix, x.Health, x.Behind = 0, false, "", 0
+			x.tune = tuning{}
 		}
 	}
 	open, ready, first := []*Seat{}, true, ""
@@ -546,6 +551,7 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 	}
 	if began {
 		s.follow(ctx, t, group, rev, joined, now)
+		s.tune(ctx, t, st.Media.ID, now)
 	}
 }
 
@@ -863,6 +869,9 @@ func (x *Seat) check(d Device, film *room.Media, position float64, now time.Time
 	help := func(what string) string {
 		x.late, x.nudges, x.calm, x.moved, x.helped, x.fix = 0, x.nudges+1, now.Add(recovery), what == "nudge", now, false
 		x.Health = "helping"
+		if what == "reopen" {
+			x.tune = tuning{} // it starts with its own choice again
+		}
 		return what
 	}
 	if x.fix && now.After(x.calm) {
@@ -965,15 +974,6 @@ func (s *Supervisor) Tracks(ctx context.Context, id, user string) (Tracks, error
 		return Tracks{}, err
 	}
 	return s.Client.tracks(ctx, session)
-}
-
-// Track changes one of them, for this person alone.
-func (s *Supervisor) Track(ctx context.Context, id, user, kind string, index int) error {
-	session, err := s.app(id, user)
-	if err != nil {
-		return err
-	}
-	return s.Client.track(ctx, session, kind, index)
 }
 
 // Control plays, pauses or moves everyone. The party's rules were checked.

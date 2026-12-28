@@ -68,7 +68,7 @@ func New(cfg config.Config, log *slog.Logger, st *store.Store, a *auth.Auth, y *
 	s := &Server{cfg: cfg, log: log, store: st, auth: a, youtube: y, hub: newHub(), assets: map[string]asset{}}
 	st.Changed = s.changed
 	if c := jellyfin.NewClient(cfg.JellyfinURL, cfg.JellyfinKey); c != nil {
-		s.films = &jellyfin.Supervisor{Client: c, Issuer: cfg.Issuer, Linked: st.Jellyfin, Log: log, Changed: s.seats}
+		s.films = &jellyfin.Supervisor{Client: c, Issuer: cfg.Issuer, Linked: st.Jellyfin, Log: log, Changed: s.seats, Taste: st.Taste, Keep: st.KeepTaste}
 	}
 	if cfg.Discord != "" {
 		// Parties work without it: a wrong address must not stop them.

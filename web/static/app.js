@@ -655,7 +655,7 @@ class Party {
       box.replaceChildren(...[
         audio && pick('Audio', 'audio', t.audio, t.audioNow),
         subtitles && pick('Subtitles', 'subtitles', [{ index: -1, label: 'Off' }, ...t.subtitles], t.subtitlesNow ?? -1),
-        (audio || subtitles) && h('p', { className: 'hint' }, 'Only in your own app.'),
+        (audio || subtitles) && h('p', { className: 'hint' }, t.show ? 'Only in your own app, and kept for the next episodes.' : 'Only in your own app.'),
       ].filter(Boolean))
     }
   }

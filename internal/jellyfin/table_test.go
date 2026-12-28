@@ -3,6 +3,7 @@ package jellyfin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,7 @@ type bridge struct {
 	app    string
 	at     float64            // where the group is, in film f; 0 is an old bridge
 	told   map[string]float64 // where an app says it is
+	tracks Tracks             // of every app
 }
 
 func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +61,15 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			list = append(list, d)
 		}
 		json.NewEncoder(w).Encode(list)
+	case path == "Tracks" && r.Method == http.MethodGet:
+		json.NewEncoder(w).Encode(b.tracks)
+	case path == "Tracks":
+		var in struct {
+			Session, Kind string
+			Index         int
+		}
+		json.NewDecoder(r.Body).Decode(&in)
+		b.log = append(b.log, fmt.Sprint(in.Kind, " ", in.Index, " ", strings.TrimPrefix(in.Session, "s-")))
 	case path == "Groups":
 		var in struct{ Session string }
 		json.NewDecoder(r.Body).Decode(&in)

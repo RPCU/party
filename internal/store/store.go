@@ -87,6 +87,7 @@ type file struct {
 	Jellyfin map[string]jellyfin.Account `json:"jellyfin,omitempty"`
 	Apps     []App                       `json:"apps,omitempty"`
 	Evenings []Evening                   `json:"evenings,omitempty"`
+	Tastes   map[string]map[string]taste `json:"tastes,omitempty"` // by subject and show
 }
 
 // Store is safe for concurrent use.
@@ -103,6 +104,7 @@ type Store struct {
 	jellyfin map[string]jellyfin.Account
 	apps     []App
 	evenings []Evening
+	tastes   map[string]map[string]taste
 
 	written []byte
 	Changed func(id string, s room.State)
@@ -138,6 +140,7 @@ func Open(path string, changed func(string, room.State)) (*Store, error) {
 		s.rooms[p.ID] = room.Restore(p, time.Now, s.tell(p.ID))
 	}
 	s.devices, s.apps, s.evenings = f.Devices, f.Apps, f.Evenings
+	s.tastes = f.Tastes
 	if f.Accounts != nil {
 		s.accounts = f.Accounts
 	}
@@ -254,7 +257,7 @@ func (s *Store) Save() error {
 	})
 	s.devices = slices.DeleteFunc(s.devices, func(d Device) bool { return time.Since(d.Used) > tokenIdle })
 	s.tidy()
-	f.Evenings = s.evenings
+	f.Evenings, f.Tastes = s.evenings, s.tastes
 	f.Devices, f.Accounts, f.Ended, f.Posts, f.Jellyfin, f.Apps = s.devices, s.accounts, s.ended, s.posts, s.jellyfin, s.apps
 	for code, l := range s.links {
 		if time.Now().After(l.until) {
