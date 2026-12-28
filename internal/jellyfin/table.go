@@ -1118,11 +1118,11 @@ func (s *Supervisor) Fix(id string, r *room.Room, user string) bool {
 	return false
 }
 
-// brief tells the apps that show a message in a corner for a moment. Others
-// ignore it (MPV Shim), or cover the film until someone closes it (Moonfin on
-// Apple's devices).
+// brief tells the apps that show a message in a corner for a moment, or don't
+// take any: the bridge asks them first (MPV Shim only does with nixbook's patch).
+// Others cover the film until someone closes it (Moonfin on Apple's devices).
 func brief(d Device) bool {
-	for _, app := range []string{"Jellyfin Web", "Jellyfin Desktop", "Jellyfin Media Player", "Jellyfin Android", "Android TV", "Jellyfin iOS"} {
+	for _, app := range []string{"Jellyfin Web", "Jellyfin Desktop", "Jellyfin Media Player", "Jellyfin Android", "Android TV", "Jellyfin iOS", "Jellyfin MPV Shim"} {
 		if strings.HasPrefix(d.App, app) {
 			return true
 		}
@@ -1156,7 +1156,7 @@ func (s *Supervisor) React(id, emoji, name string) {
 				if x.Status != "joined" || d.ID != x.session || !brief(d) {
 					continue
 				}
-				if err := s.Client.call(ctx, http.MethodPost, "Say", map[string]string{"Session": d.ID, "Text": strings.Join(words, "   ")}, nil); err != nil {
+				if err := s.Client.call(ctx, http.MethodPost, "Say", map[string]string{"Session": d.ID, "Text": strings.Join(words, "   ")}, nil); err != nil && !errors.Is(err, ErrNone) {
 					s.Log.Info("show a reaction in an app", "app", d.App, "error", err)
 				}
 			}

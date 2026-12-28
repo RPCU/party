@@ -113,7 +113,9 @@ minute of a video.
   goes the same way as a real one. It ends when the real film starts, and the place
   in the film is given back (`Memory`). Steps are what the app reported.
 - **Reactions in the app** go by Jellyfin's `DisplayMessage`, only to apps in `brief`:
-  others ignore it (MPV Shim) or cover the film (Moonfin on Apple's devices). Look at
+  others cover the film (Moonfin on Apple's devices), and the plain MPV Shim doesn't
+  take it. nixbook's does and hands it to the desktop, which knows the form
+  "emoji name", three spaces between two: keep it. Look at
   what an app does with it before adding it.
 - **A film that its watcher closes pauses the party** when nobody else watches
   (`closed`, `quit`, status `shut`); play opens it again there. With others in it,
