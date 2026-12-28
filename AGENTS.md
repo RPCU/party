@@ -36,6 +36,8 @@ minute of a video.
   (`app-<subject>`) without our page; `keepApps` drops it once the app left.
 - `PageButton.cs` adds `button.js` to Jellyfin's `index.html` on its way out, when
   `PARTY_URL` is set. Jellyfin's native apps don't show it.
+  Its button sits in `.rpcu-actions`, a row shared with Jellysweep's plugin. The tag
+  carries `Boot`, new at every start: a page older than the server offers a reload.
 - A planned party (`State.Starts`) plays nothing until `keepPlans` begins it, or the
   host does early. `Going` is who said they come. Discord gets a new message 15
   minutes before, in place of the first: an edited one notifies nobody.

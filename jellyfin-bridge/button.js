@@ -1,6 +1,8 @@
 // "Watch together" on the page of a film, an episode, a season or a show, and a
-// banner on the home page while a party is on.
+// banner on the home page while a party is on. Also says when Jellyfin restarted
+// under an open page, which then misses things until it is loaded again.
 (() => {
+  const { src, dataset: { boot } } = document.currentScript
   const kinds = ['Movie', 'Episode', 'Season', 'Series']
 
   const el = (tag, props = {}, ...children) => {
@@ -39,6 +41,12 @@
     .party-box .party-row div { min-width: 0; }
     .party-box button:disabled { opacity: .5; }
     .party-box input[type="datetime-local"] { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid rgb(255 255 255 / .16); border-radius: 10px; background: rgb(255 255 255 / .06); color: inherit; font: inherit; color-scheme: dark; }
+    .rpcu-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 1.2em; }
+    .rpcu-actions:empty { display: none; }
+    .layout-mobile .rpcu-actions { justify-content: center; margin-top: .6em; }
+    .rpcu-action { display: inline-flex; align-items: center; gap: 8px; margin: 0; padding: 9px 16px; border: 1px solid rgb(255 255 255 / .18); border-radius: 999px; background: rgb(255 255 255 / .08); color: inherit; font: inherit; font-weight: 500; cursor: pointer; }
+    .rpcu-action:hover, .rpcu-action:focus-visible { border-color: #42b0e5; background: rgb(66 176 229 / .2); outline: none; }
+    .rpcu-action .material-icons { font-size: 1.3em; }
     .party-banner { position: fixed; z-index: 900; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 12px;
       width: max-content; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 10px 10px 10px 18px; border: 1px solid #42b0e5; border-radius: 14px; background: #18213a; color: #eef2fb; box-shadow: 0 8px 30px rgb(0 0 0 / .5); }
     .party-banner div { min-width: 0; }
@@ -102,23 +110,26 @@
 
   async function show(page) {
     const id = new URLSearchParams(location.hash.split('?')[1] || location.search).get('id')
-    const bar = page.querySelector('.mainDetailButtons')
-    if (!id || !bar || !window.ApiClient) return
-    bar.querySelector('.btnParty')?.remove()
+    const under = page.querySelector('.detailPagePrimaryContent')
+    if (!id || !under || !window.ApiClient) return
+    page.querySelector('.btnParty')?.remove()
     const item = await ApiClient.getItem(ApiClient.getCurrentUserId(), id)
-    if (!kinds.includes(item.Type) || item.LocationType === 'Virtual' || bar.querySelector('.btnParty')) return
-    const button = el('button', { type: 'button', className: 'button-flat btnParty detailButton emby-button', title: 'Watch together', onclick: () => dialog(item) },
-      el('div', { className: 'detailButton-content' }, el('span', { className: 'material-icons detailButton-icon groups', 'aria-hidden': 'true' })))
-    button.setAttribute('aria-label', 'Watch together')
-    bar.insertBefore(button, bar.querySelector('.btnMoreCommands'))
+    if (!kinds.includes(item.Type) || item.LocationType === 'Virtual' || page.querySelector('.btnParty')) return
+    style()
+    // Shared with Jellysweep's button.
+    const row = page.querySelector('.rpcu-actions') || el('div', { className: 'rpcu-actions focuscontainer-x' })
+    if (!row.isConnected) under.prepend(row)
+    row.prepend(el('button', { type: 'button', className: 'btnParty rpcu-action emby-button', onclick: () => dialog(item) },
+      el('span', { className: 'material-icons groups', 'aria-hidden': 'true' }), 'Watch together'))
   }
 
   // The banner: a party that is on, or starts within a quarter of an hour.
   const closed = new Set(JSON.parse(sessionStorage.getItem('party-closed') || '[]'))
-  let banner, timer
+  let banner, timer, restarted = false
   const atHome = () => /^#!?\/?home/.test(location.hash)
   const clear = () => { banner?.remove(); banner = undefined }
   async function look() {
+    if (restarted) return
     if (!atHome()) { clearInterval(timer); timer = undefined; return clear() }
     if (document.hidden || !window.ApiClient?.accessToken()) return
     const r = await ask('list').catch(() => null)
@@ -140,6 +151,27 @@
     banner.dataset.key = key
     document.body.append(banner)
   }
+  // A page left open while Jellyfin restarted. Never over a playing film.
+  let next
+  async function alive() {
+    clearTimeout(next)
+    if (document.hidden) return
+    const now = await fetch(new URL('Boot', src), { cache: 'no-store' }).then(r => r.ok ? r.text() : '').catch(() => '')
+    const up = /^[0-9a-f]{32}$/.test(now)
+    const watching = document.querySelector('.videoPlayerContainer:not(.hide)')
+    if (!up || now === boot || watching) { clearTimeout(next); next = setTimeout(alive, up && now === boot ? 60000 : 5000); return }
+    if (restarted) return
+    restarted = true
+    clear()
+    style()
+    const bar = el('div', { className: 'party-banner party-restarted', role: 'status' },
+      el('div', {}, el('b', { textContent: 'Jellyfin was restarted' }), el('small', { textContent: 'Reload to see everything again.' })),
+      el('button', { type: 'button', textContent: 'Reload', onclick: () => location.reload() }),
+      el('button', { type: 'button', textContent: '×', title: 'Hide', 'aria-label': 'Hide', onclick: () => bar.remove() }))
+    document.body.append(bar)
+  }
+  if (boot) { next = setTimeout(alive, 5000); document.addEventListener('visibilitychange', alive) }
+
   const visit = () => { if (!atHome()) return clear(); timer ||= setInterval(look, 20000); look() }
   addEventListener('hashchange', visit)
   document.addEventListener('visibilitychange', () => { if (!document.hidden) visit() })

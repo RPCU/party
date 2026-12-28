@@ -26,8 +26,11 @@ public sealed class PageButton : IStartupFilter
 
     internal static readonly byte[] Script = Read();
 
+    /// <summary>Changes with every start, for a page to notice that it is older than the server.</summary>
+    internal static readonly string Boot = Guid.NewGuid().ToString("N");
+
     private static readonly byte[] Tag = Encoding.UTF8.GetBytes(
-        $"<script defer src=\"../PartyBridge/button.js?v={Convert.ToHexString(SHA256.HashData(Script))[..12]}\"></script>");
+        $"<script defer src=\"../PartyBridge/button.js?v={Convert.ToHexString(SHA256.HashData(Script))[..12]}\" data-boot=\"{Boot}\"></script>");
 
     private static byte[] Read()
     {
@@ -127,6 +130,15 @@ public class ButtonController(ISessionManager sessions, IUserManager users) : Co
     {
         Response.Headers.CacheControl = "public, max-age=31536000, immutable";
         return File(PageButton.Script, "text/javascript; charset=utf-8");
+    }
+
+    /// <summary>For an open page to notice that Jellyfin was restarted.</summary>
+    [HttpGet("Boot")]
+    [AllowAnonymous]
+    public ActionResult Boot()
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Content(PageButton.Boot, "text/plain");
     }
 
     /// <summary>Lists, starts, adds to or joins parties.</summary>
