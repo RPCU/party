@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/RPCU/party/internal/room"
 	"github.com/RPCU/party/internal/store"
 )
 
@@ -31,6 +32,10 @@ type line struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
 	At   int64  `json:"at"` // ms
+	// Place (seconds) is where the party was in Media, its title. Not set when
+	// nothing was on.
+	Place *int   `json:"place,omitempty"`
+	Media string `json:"media,omitempty"`
 }
 
 // talk is what people write in the parties. Only kept in memory, and gone with
@@ -41,6 +46,16 @@ type talk struct {
 	all  map[string][]line
 	// when has the times of someone's last messages, by party and person.
 	when map[string][]time.Time
+}
+
+// write is a new message, with what the party plays at that moment.
+func write(p store.Person, text string, st room.State, place float64) line {
+	l := line{User: p.Subject, Name: p.Name, Text: text}
+	if st.Media != nil && st.Starts == 0 {
+		at := int(place)
+		l.Place, l.Media = &at, st.Media.Title
+	}
+	return l
 }
 
 // words is a message on one line, without what can't be seen.
@@ -54,10 +69,10 @@ func words(text string) string {
 }
 
 // say adds a message, and tells it while no other can come between.
-func (c *talk) say(party string, p store.Person, text string, now time.Time, tell func(line)) error {
+func (c *talk) say(party string, l line, now time.Time, tell func(line)) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	key := party + "/" + p.Subject
+	key := party + "/" + l.User
 	recent := slices.DeleteFunc(c.when[key], func(t time.Time) bool { return now.Sub(t) >= burstTime })
 	if len(recent) >= burst {
 		c.when[key] = recent
@@ -68,7 +83,7 @@ func (c *talk) say(party string, p store.Person, text string, now time.Time, tel
 	}
 	c.when[key] = append(recent, now)
 	c.last = max(c.last+1, now.UnixMilli()) // still new after a restart
-	l := line{c.last, p.Subject, p.Name, text, now.UnixMilli()}
+	l.ID, l.At = c.last, now.UnixMilli()
 	list := append(c.all[party], l)
 	if len(list) > maxMessages {
 		list = slices.Clone(list[len(list)-maxMessages:])

@@ -510,7 +510,7 @@ class Party {
       h('div', { className: 'seek' }, u.at, u.seek, u.length),
       h('div', { className: 'under' }, u.react, u.chat, u.fix, u.remote), u.tracks)
     this.chat = new Chat({
-      h, icon, me: me.id, host: () => this.s?.host === me.id, over: u.fly,
+      h, icon, clip, me: me.id, host: () => this.s?.host === me.id, over: u.fly,
       send: attempt((what, more) => this.send(what, more).then(() => true)),
       unread: n => { u.unread = n; u.chat.lastChild.textContent = n ? `Chat (${n})` : 'Chat'; u.chat.classList.toggle('primary', n > 0); this.name() },
       away: on => { u.chat.hidden = !on },

@@ -78,9 +78,10 @@ export class Chat {
   }
 
   put(l) {
-    const { h, icon, me } = this.on
+    const { h, icon, clip, me } = this.on
     const el = h('li', { className: l.user === me ? 'me' : '' },
-      h('b', {}, l.name), h('time', { dateTime: new Date(l.at).toISOString() }, new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })), h('p', {}, l.text),
+      h('b', {}, l.name), h('time', { dateTime: new Date(l.at).toISOString() }, new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })),
+      l.place !== undefined && h('small', { title: `Where the party was in ${l.media}` }, icon('play'), clip(l.place)), h('p', {}, l.text),
       h('button', { className: 'icon-btn delete', type: 'button', title: 'Delete for everyone', 'aria-label': `Delete ${l.name}'s message`, onclick: () => this.on.send('unsay', { line: l.id }) }, icon('x')))
     this.lines.set(l.id, { el, user: l.user })
     this.log.append(el)

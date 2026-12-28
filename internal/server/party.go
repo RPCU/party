@@ -422,7 +422,7 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "Write something first.")
 			return
 		}
-		err = s.chat.say(id, p, text, time.Now(), func(l line) { s.hub.each(id, func(c *stream) { c.add("say", l) }) })
+		err = s.chat.say(id, write(p, text, st, x.Position()), time.Now(), func(l line) { s.hub.each(id, func(c *stream) { c.add("say", l) }) })
 	case "unsay":
 		err = s.chat.unsay(id, in.Line, p.Subject, st.Host == p.Subject, func() {
 			s.hub.each(id, func(c *stream) { c.add("unsay", map[string]int64{"id": in.Line}) })

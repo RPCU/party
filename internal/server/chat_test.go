@@ -28,18 +28,18 @@ func TestWords(t *testing.T) {
 func TestChatLimits(t *testing.T) {
 	var c talk
 	now, told := time.Now(), 0
-	ann, bob := store.Person{Subject: "ann", Name: "Ann"}, store.Person{Subject: "bob", Name: "Bob"}
+	ann, bob := line{User: "ann", Text: "x"}, line{User: "bob", Text: "x"}
 	tell := func(line) { told++ }
 	for i := range 8 {
-		if err := c.say("p", ann, "x", now, tell); (err != nil) != (i >= burst) {
+		if err := c.say("p", ann, now, tell); (err != nil) != (i >= burst) {
 			t.Fatal(i, err)
 		}
 	}
-	if c.say("p", bob, "x", now, tell) != nil || told != burst+1 {
+	if c.say("p", bob, now, tell) != nil || told != burst+1 {
 		t.Fatal("one person silences the others")
 	}
 	for i := range 200 {
-		if err := c.say("p", ann, "x", now.Add(time.Duration(i+1)*burstTime), tell); err != nil {
+		if err := c.say("p", ann, now.Add(time.Duration(i+1)*burstTime), tell); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -109,5 +109,22 @@ func TestChat(t *testing.T) {
 	}
 	if do("ann", map[string]any{"do": "unsay", "line": all[1].ID}) != 200 || len(late()) != 1 {
 		t.Fatal("the host can't delete a message")
+	}
+}
+
+func TestPlaceOfAMessage(t *testing.T) {
+	ann := store.Person{Subject: "ann", Name: "Ann"}
+	if l := write(ann, "x", room.State{}, 0); l.Place != nil {
+		t.Error("a place in nothing")
+	}
+	film := &room.Media{Title: "Film"}
+	if l := write(ann, "x", room.State{Media: film, Starts: 1}, 0); l.Place != nil {
+		t.Error("a place in a party that hasn't started")
+	}
+	if l := write(ann, "x", room.State{Media: film}, 0.4); l.Place == nil || *l.Place != 0 || l.Media != "Film" {
+		t.Errorf("%+v", l)
+	}
+	if l := write(ann, "x", room.State{Media: film}, 754.9); *l.Place != 754 {
+		t.Error(*l.Place)
 	}
 }
