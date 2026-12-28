@@ -63,7 +63,7 @@ minute of a video.
   without it `follow` goes by what the apps say). Jellyfin moves an app's position on
   by itself, so only `Told` (`Reports`) shows a frozen app. `gather` puts an app that
   is 3 s off back in place, alone: Moonfin on Android TV often stays frozen when a
-  pause ends. Before a new film the bridge tells the apps that the group waits:
+  pause ends, and pausing and playing it again doesn't help: it reopens the film. Before a new film the bridge tells the apps that the group waits:
   Jellyfin doesn't, and Moonfin 3.2.0 then never says it is ready (12 s lost).
 - One replica: the parties live in memory and one file.
 - OpenChoreo alerts on any `ERROR` log line: use Warn unless data is lost.

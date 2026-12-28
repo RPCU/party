@@ -25,7 +25,7 @@ const (
 	astray = 3.0
 	// How long an app has to get there, and how often it is helped in one film: a
 	// connection that is too slow would only get worse.
-	recovery  = 12 * time.Second
+	recovery  = 15 * time.Second
 	maxNudges = 6
 )
 
@@ -692,8 +692,8 @@ func (s *Supervisor) gather(ctx context.Context, t *table, group string, film *r
 				continue
 			}
 			what := "nudge"
-			if frozen || x.moved { // it thinks that it plays: "play" alone does nothing
-				what = "restart"
+			if frozen || x.moved { // stuck, and it thinks that it plays: only a new player helps
+				what = "reopen"
 			}
 			x.late, x.nudges, x.calm, x.moved = 0, x.nudges+1, now.Add(recovery), what == "nudge"
 			todo = append(todo, help{x.session, d.App, what})

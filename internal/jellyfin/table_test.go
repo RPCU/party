@@ -381,17 +381,17 @@ func TestFrozenApp(t *testing.T) {
 		tb.mu.Lock()
 		tb.since = tb.since.Add(-10 * time.Second)
 		for _, x := range tb.seats {
-			x.heard, x.calm = x.heard.Add(-10*time.Second), x.calm.Add(-10*time.Second)
+			x.heard, x.calm = x.heard.Add(-10*time.Second), x.calm.Add(-13*time.Second)
 		}
 		tb.mu.Unlock()
 		look("joined joined")
 	}
 	said(110, 110.4, 17.7)
-	if b.did("restart b") || b.did("nudge b") {
+	if b.did("reopen b") || b.did("nudge b") {
 		t.Fatal("helped after one report: it may only be loading")
 	}
 	said(115, 114.8, 17.7)
-	if !b.did("restart b") || b.did("restart a") || b.did("nudge a") {
+	if !b.did("reopen b") || b.did("reopen a") || b.did("nudge a") {
 		t.Fatalf("%v", b.log)
 	}
 	if p := r.Position(); p < 114 || p > 117 {
@@ -409,12 +409,12 @@ func TestFrozenApp(t *testing.T) {
 	n := 0
 	b.set(func() {
 		for _, l := range b.log {
-			if strings.HasPrefix(l, "nudge") || strings.HasPrefix(l, "restart") {
+			if strings.HasPrefix(l, "nudge") || strings.HasPrefix(l, "reopen") {
 				n++
 			}
 		}
 	})
-	if n != maxNudges || b.did("nudge a") || b.did("restart a") {
+	if n != maxNudges || b.did("nudge a") || b.did("reopen a") {
 		t.Fatalf("helped %d times: %v", n, b.log)
 	}
 }

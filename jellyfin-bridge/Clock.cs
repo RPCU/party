@@ -1,19 +1,20 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Reflection;
-using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Controller.SyncPlay;
+using MediaBrowser.Model.Session;
 using MediaBrowser.Model.SyncPlay;
-using Microsoft.Extensions.Hosting;
+using Microsoft.AspNetCore.Mvc.Filters;
 
 namespace PartyBridge;
 
 /// <summary>
-/// Where each app said it was, and when. Jellyfin moves an app's position on by
-/// itself between two reports, so a frozen app looks like it plays.
+/// Where each app said it was, and when, as it arrives. Jellyfin moves an app's
+/// position on by itself between two reports, so a frozen app looks like it plays,
+/// and its own progress event sometimes gives such a guess as the app's report.
 /// </summary>
-public sealed class Reports(ISessionManager sessions) : IHostedService
+public sealed class Reports : IAsyncActionFilter
 {
     private static readonly ConcurrentDictionary<string, (long Position, DateTime At)> Last = new();
 
@@ -22,40 +23,27 @@ public sealed class Reports(ISessionManager sessions) : IHostedService
         => Last.TryGetValue(session, out var r) && DateTime.UtcNow - r.At is { TotalMinutes: < 2 } age ? (r.Position, (long)age.TotalMilliseconds) : null;
 
     /// <inheritdoc />
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        sessions.PlaybackStart += Forget;
-        sessions.PlaybackProgress += Note;
-        sessions.PlaybackStopped += Stopped;
-        return Task.CompletedTask;
-    }
+        var said = context.ActionArguments.Values.FirstOrDefault(v => v is PlaybackProgressInfo or PlaybackStopInfo);
+        var position = (said as PlaybackProgressInfo)?.PositionTicks;
+        var at = DateTime.UtcNow;
+        await next().ConfigureAwait(false);
 
-    /// <inheritdoc />
-    public Task StopAsync(CancellationToken cancellationToken)
-    {
-        sessions.PlaybackStart -= Forget;
-        sessions.PlaybackProgress -= Note;
-        sessions.PlaybackStopped -= Stopped;
-        return Task.CompletedTask;
-    }
-
-    private static void Note(object? from, PlaybackProgressEventArgs e)
-    {
-        if (!e.IsAutomated && e.Session?.Id is { } id && e.PlaybackPositionTicks is { } position)
+        // Jellyfin fills in which app it was, by its token.
+        switch (said)
         {
-            Last[id] = (position, DateTime.UtcNow);
+            case PlaybackProgressInfo { SessionId: { Length: > 0 } id } when said is not PlaybackStartInfo && position is { } p:
+                Last[id] = (p, at);
+                break;
+            case PlaybackProgressInfo { SessionId: { Length: > 0 } id }:
+                Last.TryRemove(id, out _);
+                break;
+            case PlaybackStopInfo { SessionId: { Length: > 0 } id }:
+                Last.TryRemove(id, out _);
+                break;
         }
     }
-
-    private static void Forget(object? from, PlaybackProgressEventArgs e)
-    {
-        if (e.Session?.Id is { } id)
-        {
-            Last.TryRemove(id, out _);
-        }
-    }
-
-    private static void Stopped(object? from, PlaybackStopEventArgs e) => Forget(from, e);
 }
 
 /// <summary>
@@ -104,33 +92,54 @@ internal static class Clock
         }
     }
 
-    /// <summary>Puts one app back where its playing group is. The others notice nothing.</summary>
-    internal static async Task Nudge(ISyncPlayManager groups, ISessionManager sessions, string session, Guid id, bool again)
+    /// <summary>Puts one app that plays back where its group is. The others notice nothing.</summary>
+    internal static Task Nudge(ISyncPlayManager groups, ISessionManager sessions, string session, Guid id)
+        => Send(groups, sessions, session, id, SendCommandType.Unpause);
+
+    /// <summary>
+    /// Makes one app close the film and open it again, playing, where its group is.
+    /// Moonfin's player on Android TV can get stuck after pause, seek, play: it says
+    /// that it plays, and only a new player does.
+    /// </summary>
+    internal static async Task Reopen(ISyncPlayManager groups, ISessionManager sessions, string session, Guid id)
     {
-        if (again) // it thinks that it plays: "play" alone does nothing
+        await Send(groups, sessions, session, id, SendCommandType.Stop).ConfigureAwait(false);
+        await Task.Delay(1500).ConfigureAwait(false);
+        if (Find(groups, id) is not { } g)
         {
-            await Send(SendCommandType.Pause).ConfigureAwait(false);
-            await Task.Delay(1500).ConfigureAwait(false);
+            return;
         }
 
-        await Send(SendCommandType.Unpause).ConfigureAwait(false);
-
-        Task Send(SendCommandType what)
+        SyncPlayPlayQueueUpdate queue;
+        lock (g)
         {
-            if (Find(groups, id) is not { } g)
-            {
-                return Task.CompletedTask;
-            }
-
-            SendCommand command;
-            lock (g)
-            {
-                var now = DateTime.UtcNow;
-                var when = what == SendCommandType.Unpause ? now.AddMilliseconds(400) : now;
-                command = new SendCommand(id, g.PlayQueue.GetPlayingItemPlaylistId(), when, what, At(g, true, when), now);
-            }
-
-            return sessions.SendSyncPlayCommand(session, command, CancellationToken.None);
+            var now = DateTime.UtcNow;
+            var q = g.PlayQueue;
+            queue = new(id, new PlayQueueUpdate(
+                PlayQueueUpdateReason.NewPlaylist, now, q.GetPlaylist(), q.PlayingItemIndex, At(g, true, now.AddSeconds(1.5)), true, q.ShuffleMode, q.RepeatMode));
         }
+
+        // First that the group plays: an app opens the film paused otherwise.
+        var state = new SyncPlayStateUpdate(id, new GroupStateUpdate(GroupStateType.Playing, PlaybackRequestType.Play));
+        await sessions.SendSyncPlayGroupUpdate(session, state, CancellationToken.None).ConfigureAwait(false);
+        await sessions.SendSyncPlayGroupUpdate(session, queue, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private static Task Send(ISyncPlayManager groups, ISessionManager sessions, string session, Guid id, SendCommandType what)
+    {
+        if (Find(groups, id) is not { } g)
+        {
+            return Task.CompletedTask;
+        }
+
+        SendCommand command;
+        lock (g)
+        {
+            var now = DateTime.UtcNow;
+            var when = what == SendCommandType.Unpause ? now.AddMilliseconds(400) : now;
+            command = new SendCommand(id, g.PlayQueue.GetPlayingItemPlaylistId(), when, what, At(g, true, when), now);
+        }
+
+        return sessions.SendSyncPlayCommand(session, command, CancellationToken.None);
     }
 }
