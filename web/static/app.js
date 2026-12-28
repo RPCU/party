@@ -303,7 +303,7 @@ function home() {
         h('button', { className: 'icon-btn delete', type: 'button', title: 'Remove from my history', 'aria-label': `Remove ${m.title} from my history`, onclick: attempt(async () => history(await api('DELETE', `/api/history/${e.id}`))) }, icon('x')))
     })),
     all.length > 5 && !history.more && h('button', { className: 'btn quiet', type: 'button', onclick: () => { history.more = true; history({ history: all }) } }, `Show all ${all.length}`),
-  ].filter(Boolean) : []))
+  ].filter(Boolean) : [h('h2', { className: 'section' }, 'Watched together'), h('p', { className: 'hint' }, 'What you watch with someone else in a party shows up here, so that you can continue it together.')]))
   api('GET', '/api/history').then(history, () => {})
   clearInterval(home.timer)
   home.timer = setInterval(async () => {
@@ -416,7 +416,7 @@ class Party {
     es.addEventListener('over', () => this.end())
     this.heard = Date.now()
     for (const kind of ['state', 'films', 'beat']) es.addEventListener(kind, () => { this.heard = Date.now() })
-    es.addEventListener('films', e => { this.films = JSON.parse(e.data); this.remember(); this.draw() })
+    es.addEventListener('films', e => { const before = this.films?.mine?.status; this.films = JSON.parse(e.data); this.remember(); this.draw(); if (this.films.mine?.status !== before) this.tracks() })
     es.addEventListener('react', e => { const r = JSON.parse(e.data); this.fly(r.emoji, r.name) })
     es.onerror = async () => {
       if (this.over) return
@@ -476,6 +476,7 @@ class Party {
       react: h('div', { className: 'react', role: 'group', 'aria-label': 'React' }, reactions.map(e => h('button', { type: 'button', title: reactionNames[e], 'aria-label': reactionNames[e], onclick: () => this.act('react', { name: e }) }, e))),
       fly: h('div', { className: 'fly', 'aria-hidden': 'true' }),
       fix: h('button', { className: 'btn', type: 'button', hidden: true, title: 'Loads it again for you alone, where the party is', onclick: () => this.fix() }, 'Fix my player'),
+      tracks: h('div', { className: 'tracks', hidden: true }),
       remote: h('button', { className: 'btn', type: 'button', hidden: true, onclick: () => this.remote() }, icon('phone'), 'Remote'),
       vol: h('input', { type: 'range', className: 'vol', min: 0, max: 100, 'aria-label': 'Your volume', value: localStorage.getItem('volume') ?? 80, oninput: e => this.player?.setVolume(Number(e.target.value)) }),
       full: h('button', { className: 'icon-btn', type: 'button', onclick: () => this.full(!this.big) }, icon('full')),
@@ -502,7 +503,7 @@ class Party {
     u.bar = h('div', { className: 'bar' },
       h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.back, u.ahead, u.stop, u.next, u.vol, u.full),
       h('div', { className: 'seek' }, u.at, u.seek, u.length),
-      h('div', { className: 'under' }, u.react, u.fix, u.remote))
+      h('div', { className: 'under' }, u.react, u.fix, u.remote), u.tracks)
     u.shareRow = h('label', { className: 'check' }, u.shared, 'Everyone can control')
     u.openRow = h('label', { className: 'check', title: 'Everyone signed in sees this party on the home page, with who is in it, and can join' }, u.open, 'Open to everyone signed in')
     u.hereRow = h('label', { className: 'check' }, u.here, 'Play on this device')
@@ -526,6 +527,7 @@ class Party {
     })
     if (this.here) this.open()
     setInterval(() => this.mine(), 8000)
+    setInterval(() => { if (!document.hidden && !this.over) this.tracks() }, 6000)
   }
 
   // Only a party that plays nothing can go on with yours.
@@ -618,10 +620,10 @@ class Party {
       back: big('back', 'Back 10 seconds', () => this.jump(-10)), ahead: big('ahead', 'Ahead 10 seconds', () => this.jump(10)),
       play: h('button', { type: 'button', className: 'big main', onclick: () => this.act(this.s.playing ? 'pause' : 'play') }),
       next: h('button', { type: 'button', className: 'btn', onclick: () => this.act('next', { rev: this.s.rev }) }, icon('next'), 'Next'),
-      tracks: h('div', { className: 'tracks' }),
+      tracks: h('div', { className: 'tracks', hidden: true }),
       fix: h('button', { type: 'button', className: 'btn', onclick: () => this.fix() }, 'Fix my player'),
     }
-    const box = h('dialog', { className: 'remote', 'aria-label': 'Remote', onclose: () => { clearInterval(pad.timer); box.remove(); this.pad = null } },
+    const box = h('dialog', { className: 'remote', 'aria-label': 'Remote', onclose: () => { box.remove(); this.pad = null } },
       h('button', { type: 'button', className: 'icon-btn close', 'aria-label': 'Close the remote', onclick: () => box.close() }, icon('x')),
       pad.title, pad.by, pad.at, pad.status,
       h('div', { className: 'pads' }, pad.back, pad.play, pad.ahead),
@@ -631,28 +633,31 @@ class Party {
     box.showModal()
     pad.play.focus()
     this.tracks()
-    pad.timer = setInterval(() => { if (!document.hidden) this.tracks() }, 6000)
     this.draw()
   }
 
   // tracks are the audio and subtitles of your own app: nobody else's change.
+  // They are under the player, and in the remote.
   async tracks() {
-    const { pad } = this
-    if (!pad || this.s?.media?.kind !== 'jellyfin') { pad?.tracks.replaceChildren(); return }
-    const t = await api('GET', `/api/parties/${this.id}/tracks`).catch(() => null)
-    if (!t || this.pad !== pad || pad.tracks.contains(document.activeElement)) return
+    const boxes = [this.ui.tracks, this.pad?.tracks].filter(Boolean)
+    const mine = this.films?.mine?.status === 'joined' && this.s?.media?.kind === 'jellyfin'
+    const t = mine ? await api('GET', `/api/parties/${this.id}/tracks`).catch(() => null) : {}
+    if (!t) return
     const key = JSON.stringify(t)
-    if (key === pad.key) return
-    pad.key = key
-    const pick = (label, kind, list, now) => list?.length && h('label', { className: 'named' }, label, h('select', {
+    const pick = (label, kind, list, now) => h('label', { className: 'named' }, label, h('select', {
       className: 'field', onchange: e => { this.act('track', { key: kind, index: Number(e.target.value) }); e.target.blur() },
     }, list.map(x => h('option', { value: x.index, selected: x.index === now }, x.label))))
-    const none = { index: -1, label: 'Off' }, now = t.subtitlesNow ?? -1
-    pad.tracks.replaceChildren(...[
-      t.audio?.length > 1 && pick('Audio', 'audio', t.audio, t.audioNow),
-      t.subtitles?.length && pick('Subtitles', 'subtitles', [none, ...t.subtitles], now),
-      (t.audio?.length > 1 || t.subtitles?.length) && h('p', { className: 'hint' }, 'Only in your own app.'),
-    ].filter(Boolean))
+    for (const box of boxes) {
+      if (box.dataset.key === key || box.contains(document.activeElement)) continue
+      box.dataset.key = key
+      const audio = t.audio?.length > 1, subtitles = t.subtitles?.length > 0
+      box.hidden = !audio && !subtitles
+      box.replaceChildren(...[
+        audio && pick('Audio', 'audio', t.audio, t.audioNow),
+        subtitles && pick('Subtitles', 'subtitles', [{ index: -1, label: 'Off' }, ...t.subtitles], t.subtitlesNow ?? -1),
+        (audio || subtitles) && h('p', { className: 'hint' }, 'Only in your own app.'),
+      ].filter(Boolean))
+    }
   }
 
   async invite() {

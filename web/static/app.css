@@ -218,6 +218,11 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 .watching .btn { flex: none; }
 @media (max-width: 480px) { .watching .row { flex-wrap: wrap; } .watching .btn { width: 100%; } }
 
+/* Audio and subtitles, under the player */
+.stage .tracks { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); margin-top: 12px; }
+.stage .tracks .hint { grid-column: 1 / -1; margin: 0; }
+.stage.full .tracks, .tracks[hidden] { display: none; }
+
 /* Reactions */
 .under { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .react { display: flex; gap: 2px; margin-right: auto; }
