@@ -477,7 +477,7 @@ class Party {
       fly: h('div', { className: 'fly', 'aria-hidden': 'true' }),
       fix: h('button', { className: 'btn', type: 'button', hidden: true, title: 'Loads it again for you alone, where the party is', onclick: () => this.fix() }, 'Fix my player'),
       tracks: h('div', { className: 'tracks', hidden: true }),
-      remote: h('button', { className: 'btn', type: 'button', hidden: true, onclick: () => this.remote() }, icon('phone'), 'Remote'),
+      remote: h('button', { className: 'btn touch', type: 'button', hidden: true, onclick: () => this.remote() }, icon('phone'), 'Remote'),
       vol: h('input', { type: 'range', className: 'vol', min: 0, max: 100, 'aria-label': 'Your volume', value: localStorage.getItem('volume') ?? 80, oninput: e => this.player?.setVolume(Number(e.target.value)) }),
       full: h('button', { className: 'icon-btn', type: 'button', onclick: () => this.full(!this.big) }, icon('full')),
       at: h('span', { className: 'num' }, '0:00'), length: h('span', { className: 'num' }),

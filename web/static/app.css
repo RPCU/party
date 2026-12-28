@@ -279,3 +279,6 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 /* Two lines for a title in the queue, and all of who wants it. */
 .queued .txt b { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
 .queued .txt small { white-space: normal; }
+
+/* The page has all of the remote: its big buttons are for phones. */
+@media not all and (pointer: coarse) { .btn.touch { display: none; } }
