@@ -27,7 +27,8 @@ type Options struct {
 	Late bool
 	// Hide shows a window for videos only.
 	Hide bool
-	// Commands are lines: play, pause, next, seek SECONDS, add LINK, leave.
+	// Commands are lines: play, pause, next, seek SECONDS, add LINK, react EMOJI,
+	// vote KEY, fix, screen NAME (where a film plays; nothing for none), leave.
 	// Their end is a leave.
 	Commands <-chan string
 }
@@ -75,8 +76,8 @@ func Run(ctx context.Context, c *Client, o Options) error {
 	_ = p.set("idle", "yes")
 	c.member = rand.Text()
 	go c.clock(ctx)
-	states, failed := make(chan room.State), make(chan error, 1)
-	go func() { failed <- c.listen(ctx, o.Party, o.Device, states) }()
+	heard, failed := make(chan said), make(chan error, 1)
+	go func() { failed <- c.listen(ctx, o.Party, o.Device, heard) }()
 	f := &follower{Options: o, c: c, p: p, ctx: ctx, rev: -1, paused: true, speed: 1, kick: time.NewTimer(time.Hour)}
 	defer func() { // tell it, even when ctx is over
 		bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -93,8 +94,12 @@ func Run(ctx context.Context, c *Client, o Options) error {
 			return nil
 		case err := <-failed:
 			return err
-		case s := <-states:
-			f.update(s)
+		case s := <-heard:
+			if s.state != nil {
+				f.update(*s.state)
+			} else {
+				f.say(map[string]any{s.kind: s.data})
+			}
 		case e, ok := <-p.events:
 			if !ok {
 				return nil // its window was closed
@@ -124,7 +129,13 @@ func (f *follower) command(line string) error {
 	what, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
 	more := map[string]any{}
 	switch what {
-	case "play", "pause":
+	case "play", "pause", "fix":
+	case "react":
+		more["name"] = rest
+	case "vote":
+		more["key"] = rest
+	case "screen":
+		more["screen"] = rest
 	case "next":
 		more["rev"] = f.s.Rev
 	case "add":

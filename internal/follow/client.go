@@ -164,13 +164,21 @@ func (c *Client) clock(ctx context.Context) {
 	}
 }
 
+// said is what the party tells: its state, a reaction (react), or who watches
+// a film where (films).
+type said struct {
+	kind  string
+	data  json.RawMessage
+	state *room.State
+}
+
 var errOver = errors.New("this party is over")
 
 // listen streams the party's states until ctx ends, and comes back by itself.
-func (c *Client) listen(ctx context.Context, party, device string, states chan<- room.State) error {
+func (c *Client) listen(ctx context.Context, party, device string, heard chan<- said) error {
 	q := url.Values{"member": {c.member}, "plays": {"1"}, "device": {device}}
 	for {
-		err := c.stream(ctx, "/api/parties/"+url.PathEscape(party)+"/events?"+q.Encode(), states)
+		err := c.stream(ctx, "/api/parties/"+url.PathEscape(party)+"/events?"+q.Encode(), heard)
 		if errors.Is(err, errOver) || errors.Is(err, ErrSignIn) {
 			return err
 		}
@@ -182,7 +190,7 @@ func (c *Client) listen(ctx context.Context, party, device string, states chan<-
 	}
 }
 
-func (c *Client) stream(ctx context.Context, path string, states chan<- room.State) error {
+func (c *Client) stream(ctx context.Context, path string, heard chan<- said) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
@@ -216,12 +224,26 @@ func (c *Client) stream(ctx context.Context, path string, states chan<- room.Sta
 			kind = k
 		}
 		d, ok := strings.CutPrefix(in.Text(), "data: ")
-		var s room.State
-		if ok && kind == "state" && json.Unmarshal([]byte(d), &s) == nil {
-			select {
-			case states <- s:
-			case <-ctx.Done():
+		if !ok {
+			continue
+		}
+		s := said{kind: kind, data: json.RawMessage(d)}
+		switch kind {
+		case "state":
+			s.state = &room.State{}
+			if json.Unmarshal(s.data, s.state) != nil {
+				continue
 			}
+		case "react", "films":
+			if !json.Valid(s.data) {
+				continue
+			}
+		default:
+			continue
+		}
+		select {
+		case heard <- s:
+		case <-ctx.Done():
 		}
 	}
 	return in.Err()

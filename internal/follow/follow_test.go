@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -96,7 +97,18 @@ func (p *player) serve(l net.Listener) {
 	}
 }
 
+// output is what a follower says.
+type output struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (o *output) Write(p []byte) (int, error) { o.mu.Lock(); defer o.mu.Unlock(); return o.b.Write(p) }
+
+func (o *output) String() string { o.mu.Lock(); defer o.mu.Unlock(); return o.b.String() }
+
 func TestFollow(t *testing.T) {
+	out := &output{}
 	yt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"title":"Song"}`) }))
 	defer yt.Close()
 	st, err := store.Open("", func(string, room.State) {})
@@ -132,7 +144,7 @@ func TestFollow(t *testing.T) {
 	go p.serve(l)
 	commands, done := make(chan string), make(chan error, 1)
 	go func() {
-		done <- Run(context.Background(), c, Options{Party: id, Socket: socket, Source: "%s", Say: io.Discard, Commands: commands})
+		done <- Run(context.Background(), c, Options{Party: id, Socket: socket, Source: "%s", Say: out, Commands: commands})
 	}()
 	r := st.Party(id)
 	until := func(what string, ok func(room.State) bool) {
@@ -148,6 +160,16 @@ func TestFollow(t *testing.T) {
 	until("ready", func(s room.State) bool {
 		return len(s.Members) == 1 && s.Members[0].State == "ready" && s.Media.Length == 600 && s.Position == 42
 	})
+	commands <- "react 👏"
+	for range 300 {
+		if strings.Contains(out.String(), `"react":{"emoji":"👏"`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(out.String(), `"react":{"emoji":"👏"`) {
+		t.Fatalf("no reaction came: %s", out.String())
+	}
 	commands <- "play"
 	until("runs", func(s room.State) bool { return s.Running && time.Now().UnixMilli() > s.At+900 })
 	p.mu.Lock()

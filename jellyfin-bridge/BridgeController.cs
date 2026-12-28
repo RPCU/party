@@ -244,9 +244,21 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
 
     /// <summary>Makes a group.</summary>
     [HttpPost("Groups")]
-    public ActionResult<object> Create([FromBody] NewGroup body) => Find(body.Session) is { } session
-        ? Ok(groups.NewGroup(session, new NewGroupRequest(body.Name), CancellationToken.None))
-        : NotFound();
+    public ActionResult<object> Create([FromBody] NewGroup body)
+    {
+        if (Find(body.Session) is not { } session)
+        {
+            return NotFound();
+        }
+
+        var made = groups.NewGroup(session, new NewGroupRequest(body.Name), CancellationToken.None);
+        if (made is not null)
+        {
+            Stand.Start(groups, sessions, session, made.GroupId);
+        }
+
+        return Ok(made);
+    }
 
     /// <summary>The group as one of its members sees it.</summary>
     [HttpGet("Groups/{id:guid}")]
@@ -279,7 +291,7 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
 
     /// <summary>Joins, leaves or controls. The session is the one it is done for, or as.</summary>
     [HttpPost("Groups/{id:guid}")]
-    public ActionResult Do(Guid id, [FromBody] GroupCommand body)
+    public async Task<ActionResult> Do(Guid id, [FromBody] GroupCommand body)
     {
         if (Find(body.Session) is not { } s)
         {
@@ -289,8 +301,14 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         IGroupPlaybackRequest? request = null;
         switch (body.Do)
         {
-            case "join": groups.JoinGroup(s, new JoinGroupRequest(id), CancellationToken.None); break;
-            case "leave": groups.LeaveGroup(s, new LeaveGroupRequest(), CancellationToken.None); break;
+            case "join":
+                groups.JoinGroup(s, new JoinGroupRequest(id), CancellationToken.None);
+                Stand.Start(groups, sessions, s, id);
+                break;
+            case "leave":
+                await Stand.Leave(groups, sessions, s, id).ConfigureAwait(false);
+                groups.LeaveGroup(s, new LeaveGroupRequest(), CancellationToken.None);
+                break;
             case "close":
                 if (groups.GetGroup(s, id) is not { } mine || !mine.Participants.Contains(s.UserName))
                 {
@@ -304,6 +322,11 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
                     || !(g.State == GroupStateType.Playing || (g.State == GroupStateType.Paused && body.Do == "reopen")))
                 {
                     return NotFound();
+                }
+
+                if (Stand.Help(s.Id, body.Do))
+                {
+                    break;
                 }
 
                 _ = body.Do == "nudge" ? Clock.Nudge(groups, sessions, s.Id, id) : Clock.Reopen(groups, sessions, s, id);

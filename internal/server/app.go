@@ -148,8 +148,9 @@ func (s *Server) sitIn(ctx context.Context, id string, x *room.Room, p store.Per
 }
 
 const (
-	absent = 90 * time.Second // an app that closed may come back
-	gone   = 15 * time.Second // its owner left with it
+	absent  = 90 * time.Second // an app that closed may come back
+	gone    = 15 * time.Second // its owner left with it
+	pausing = 3 * time.Hour    // its owner closed the film, and may go on later
 )
 
 // keepApps lets go of people whose app left the party, until ctx ends. After a
@@ -191,6 +192,8 @@ func (s *Server) checkApps(now time.Time, last map[string]time.Time) {
 		limit := absent
 		if status == "left" || status == "none" {
 			limit = gone
+		} else if status == "shut" {
+			limit = pausing
 		}
 		if x != nil && now.Sub(last[key]) < limit && !s.store.Cut(who) {
 			continue

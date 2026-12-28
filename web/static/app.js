@@ -743,6 +743,7 @@ class Party {
       none: mine.open.length ? 'Choose where you watch. The film opens there by itself.' : 'Open Jellyfin on your TV, phone or computer: it shows up here.',
       waiting: `Open Jellyfin on ${mine.want}: it joins by itself.`,
       open: 'Joining…', joined: 'You are in. Play, pause and jump here or in your app, it is the same for everyone.',
+      shut: 'You closed the film. Press play to open it again where you stopped.',
       left: 'You left from your app. Choose it again to come back.',
       denied: "Your Jellyfin account can't see this film, so your app can't join.",
     }[mine.status]
@@ -795,14 +796,14 @@ class Party {
     this.people(film)
     const seats = this.films?.seats ?? [], slow = seats.filter(x => x.status === 'joined' && ['stuck', 'helping', 'loading'].includes(x.health))
     const waitingFor = film
-      ? (slow.length ? slow : seats.filter(x => !['joined', 'left', 'denied'].includes(x.status))).map(x => (x.user === me.id ? 'you' : x.name))
+      ? (slow.length ? slow : seats.filter(x => !['joined', 'left', 'shut', 'denied'].includes(x.status))).map(x => (x.user === me.id ? 'you' : x.name))
       : s.members.filter(x => x.state === 'loading').map(x => (x.user === me.id ? 'you' : x.name))
     const late = s.playing && !s.running && waitingFor.length
     u.status.hidden = !m || (!late && s.playing && s.running)
     u.status.className = `pill ${late ? 'warn' : ''}`
     u.status.textContent = late ? `Waiting for ${[...new Set(waitingFor)].join(', ')}` : s.playing ? (s.position > 1 ? 'Waiting for an app to load' : 'Starting') : s.starts ? 'Planned' : 'Paused'
     // One slow person never blocks the others.
-    const absent = film && !slow.length && seats.some(x => !['joined', 'left', 'denied'].includes(x.status))
+    const absent = film && !slow.length && seats.some(x => !['joined', 'left', 'shut', 'denied'].includes(x.status))
     if (absent && late && mayControl) this.note('late', 'warn', 'Some people have no app ready. They can join in the middle.', h('button', { className: 'btn', type: 'button', onclick: () => this.act('play') }, 'Start now'))
     else this.note('late')
     if (m && !s.starts && !s.playing && s.position < 1 && new Set(s.members.map(x => x.user)).size === 1) this.note('alone', 'good', 'Loaded. Send the invite link to your friends, then press play when everyone is here.')
@@ -863,7 +864,7 @@ class Party {
   people(film) {
     const labels = {
       ready: ['good', 'In sync'], loading: ['warn', 'Loading'], behind: ['warn', 'Catching up'], watching: ['', 'Here'],
-      joined: ['good', 'In sync'], open: ['warn', 'Joining'], waiting: ['warn', 'Opening the app'], none: ['warn', 'Choosing'], account: ['bad', 'No Jellyfin yet'], left: ['', 'Left'], denied: ['bad', "Can't see it"],
+      joined: ['good', 'In sync'], open: ['warn', 'Joining'], waiting: ['warn', 'Opening the app'], none: ['warn', 'Choosing'], account: ['bad', 'No Jellyfin yet'], shut: ['', 'Closed the film'], left: ['', 'Left'], denied: ['bad', "Can't see it"],
     }
     const health = x => {
       const by = Math.abs(x.behind ?? 0)
@@ -877,7 +878,7 @@ class Party {
     }
     if (film) for (const x of this.films?.seats ?? []) all.set(x.user, { ...x, state: x.status })
     this.ui.people.replaceChildren(...[...all.values()].map(x => {
-      const [tone, text] = this.s.media ? (x.state === 'joined' && health(x)) || labels[x.state] : ['good', 'Here']
+      const [tone, text] = this.s.media ? (x.state === 'joined' && health(x)) || labels[x.state] || ['', ''] : ['good', 'Here']
       const where = x.device && x.device !== 'Browser' ? x.device : ''
       return h('div', { className: 'row' }, h('span', { className: 'txt' }, h('b', {}, x.name + (x.user === me.id ? ' (you)' : '')), h('small', {}, [x.user === this.s.host ? 'Host' : '', where].filter(Boolean).join(' · '))), h('span', { className: `pill ${tone}` }, text))
     }))

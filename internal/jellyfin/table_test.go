@@ -31,11 +31,16 @@ type bridge struct {
 	at     float64            // where the group is, in film f; 0 is an old bridge
 	told   map[string]float64 // where an app says it is
 	tracks Tracks             // of every app
+	dead   bool               // it restarts
 }
 
 func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.dead {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	q, path := r.URL.Query(), strings.TrimPrefix(r.URL.Path, "/PartyBridge/")
 	group := map[string]any{"GroupId": "g", "State": b.state, "Participants": b.in}
 	if b.at > 0 {
@@ -200,7 +205,9 @@ func TestComingAndGoing(t *testing.T) {
 	look("joined left")
 	look("joined left")
 	// Jellyfin restarts: the group is made again.
-	b.set(func() { b.in = nil })
+	b.set(func() { b.in, b.dead = nil, true })
+	look("joined left")
+	b.set(func() { b.dead = false })
 	look("joined left")
 	if b.groups != 2 {
 		t.Fatalf("%d groups", b.groups)
@@ -518,4 +525,89 @@ func TestDeafApp(t *testing.T) {
 		t.Fatalf("%v", b.log)
 	}
 	_ = look
+}
+
+func TestClosedByItsOnlyWatcher(t *testing.T) {
+	b, s, r, tick := setup(t)
+	b.set(func() { b.open["b"] = false })
+	r.Leave("m-b")
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	if err := r.Play("a"); err != nil {
+		t.Fatal(err)
+	}
+	tick("joined")
+	b.set(func() { b.state = "Playing" })
+	tick("joined")
+	if b.groups != 1 || !r.State().Playing {
+		t.Fatal("the film didn't start", b.groups)
+	}
+	b.set(func() { b.in = nil }) // the app closed the film and left
+	tick("shut")
+	tick("shut")
+	if b.groups != 1 || r.State().Playing {
+		t.Fatal("the film came back by itself", b.groups, r.State().Playing)
+	}
+	if err := r.Play("a"); err != nil {
+		t.Fatal(err)
+	}
+	tick("joined")
+	if b.groups != 2 || !r.State().Playing {
+		t.Fatal("play didn't open it again", b.groups)
+	}
+	// Jellyfin restarts: it goes on by itself.
+	b.set(func() { b.state = "Playing" })
+	tick("joined")
+	b.set(func() { b.in, b.dead = nil, true })
+	tick("joined")
+	b.set(func() { b.dead = false })
+	tick("joined")
+	if b.groups != 3 || !r.State().Playing {
+		t.Fatal("a restart stopped the party", b.groups)
+	}
+}
+
+func TestKilledPlayer(t *testing.T) {
+	b, s, r, tick := setup(t)
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	s.Choose(t.Context(), "p", r, "b", "B", "tv-b")
+	if err := r.Play("a"); err != nil {
+		t.Fatal(err)
+	}
+	tick("joined joined")
+	b.set(func() { b.state, b.at, b.told = "Playing", 100, map[string]float64{"a": 100, "b": 100} })
+	tick("joined joined")
+	kill := func(who string) {
+		b.set(func() { delete(b.told, who) }) // still in the group
+		tb := s.table("p", r)
+		s.Tick(t.Context(), map[string]*room.Room{"p": r})
+		tb.mu.Lock()
+		for _, x := range tb.seats {
+			if !x.gone.IsZero() {
+				x.gone = x.gone.Add(-closing)
+			}
+		}
+		tb.mu.Unlock()
+	}
+	kill("b")
+	tick("joined left")
+	if !b.did("leave b") || !r.State().Playing {
+		t.Fatal("one closed player stopped the others")
+	}
+	kill("a")
+	s.Tick(t.Context(), map[string]*room.Room{"p": r})
+	tick("shut left")
+	if !b.did("leave a") || r.State().Playing || b.groups != 1 {
+		t.Fatal("the party went on without a player", r.State().Playing, b.groups)
+	}
+	if err := r.Play("a"); err != nil {
+		t.Fatal(err)
+	}
+	b.set(func() { b.state = "Playing" })
+	for range 3 { // the film takes a moment to open again
+		tick("joined left")
+		b.set(func() { b.state = "Playing" })
+	}
+	if b.groups != 2 || !r.State().Playing {
+		t.Fatal("play didn't bring it back", b.groups)
+	}
 }

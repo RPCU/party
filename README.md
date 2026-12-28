@@ -119,6 +119,14 @@ volumes:
 Everyone in a party uses the same Jellyfin server. Version 10.11 is only known to
 build: nobody tried it yet.
 
+## Which Jellyfin apps
+
+| App | How close |
+| --- | --- |
+| Browser, Jellyfin Desktop (Windows, macOS, Linux), the phone apps that show the web page, Moonfin, MPV Shim | in the group itself, a fraction of a second |
+| Jellyfin for Android TV, Swiftfin (iPhone, iPad, Apple TV) | driven like with a remote, about a second |
+| Apps that can't be controlled from Jellyfin (they don't show up in the list) | not possible |
+
 ## On the desktop, with mpv
 
 The same program follows a party from a terminal, in mpv:
@@ -132,7 +140,7 @@ party start https://youtu.be/…            # prints an invite link
 Pausing or moving in mpv does it for everyone. `--socket` uses an mpv that is
 already open (`party start --at SECONDS LINK` starts from where it is; `--play` starts without
 waiting for friends, and more links are queued), and `--json` is for desktops that show the party themselves: one
-JSON object per line comes out, commands go in, and it leaves when they end.
+JSON object per line comes out, commands go in (also `react 👏`, `vote KEY`, `fix` and `screen NAME`), and it leaves when they end.
 Music then plays without a window. It needs mpv and yt-dlp, and
 plays YouTube only: films open in your Jellyfin app.
 

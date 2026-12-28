@@ -21,6 +21,7 @@ const (
 	eager = 4 * time.Second
 	// An app that leaves this soon after a new film began didn't mean it.
 	settling = 10 * time.Second
+	closing  = 3 * time.Second // a film that is gone this long was closed
 	// An app this far from its group, twice in a row, is put back in place: apps
 	// correct less than that by themselves.
 	astray = 3.0
@@ -43,7 +44,8 @@ type Seat struct {
 	// Device is the app in use.
 	Device string `json:"device"`
 	// Status is none (no app chosen), account (never signed in to Jellyfin),
-	// waiting (the app isn't open yet), open, joined, left (in the app itself) or
+	// waiting (the app isn't open yet), open, joined, left (in the app itself),
+	// shut (its owner closed the film, and was alone: the party is paused) or
 	// denied (this account can't see the film).
 	Status string `json:"status"`
 	// Health tells how a joined app does: sync, late, loading, stuck or helping
@@ -73,6 +75,8 @@ type Seat struct {
 	calm   time.Time // leave it alone until then
 	helped time.Time // when it was last helped
 	waits  int       // how often everyone waited for it
+	on     bool      // it played this film
+	gone   time.Time // since when it doesn't any more
 	fix    bool      // its owner asked for help
 	tune   tuning
 	// rejoined is set once it was told again that it is in the group.
@@ -96,7 +100,9 @@ type table struct {
 	ran     bool      // the film has begun to play
 	hold    time.Time // since when everyone waits for holder's app to open again
 	holder  string
-	away    bool // that app has closed the film
+	away    bool      // that app has closed the film
+	shut    bool      // the last app closed the film: play opens it again
+	down    time.Time // when Jellyfin last didn't answer
 }
 
 // Supervisor looks after every party that plays from Jellyfin.
@@ -382,8 +388,11 @@ func (s *Supervisor) look(ctx context.Context, t *table, film string) {
 				account, login = a.ID, a.Name
 			}
 			devices, err := s.Client.Devices(ctx, account)
-			if err != nil {
-				return // Jellyfin restarts: keep what is known
+			if err != nil { // Jellyfin restarts: keep what is known
+				t.mu.Lock()
+				t.down = time.Now()
+				t.mu.Unlock()
+				return
 			}
 			denied := seat.denied
 			if seat.Want != "" && seat.asked != film {
@@ -467,6 +476,7 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 		for _, x := range t.seats {
 			x.tries, x.retry = 0, time.Time{}
 			x.late, x.nudges, x.calm, x.moved, x.closed = 0, 0, time.Time{}, false, time.Time{}
+			x.on, x.gone = false, time.Time{}
 			x.waits, x.fix, x.Health, x.Behind = 0, false, "", 0
 			x.tune, x.rejoined = tuning{}, false
 		}
@@ -506,11 +516,28 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 	var err error
 	if group != "" {
 		if g, err = s.Client.group(ctx, group, first); err != nil && !errors.Is(err, ErrNone) {
+			t.mu.Lock()
+			t.down = now
+			t.mu.Unlock()
 			return
 		}
 		if err != nil {
 			group = "" // it ended with its last app, or Jellyfin restarted
+			if !ending && t.closed(now) {
+				s.Log.Info("the last app closed the film, the party waits", "party", st.ID)
+				t.room.Sync(rev, false, false, t.room.Position())
+				return
+			}
 		}
+	}
+	t.mu.Lock()
+	if st.Playing {
+		t.shut = false
+	}
+	shut := t.shut
+	t.mu.Unlock()
+	if shut {
+		return
 	}
 	if group == "" {
 		if g, err = s.Client.create(ctx, first, "RPCU Party: "+st.Name); err != nil {
@@ -547,6 +574,9 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 		t.mu.Lock()
 		t.began, t.pressed, t.state, t.since = true, false, "Waiting", now
 		t.push = time.Time{} // the film only begins to load: a TV needs more than eager
+		for _, x := range t.seats {
+			x.on, x.gone = false, time.Time{}
+		}
 		t.mu.Unlock()
 		t.room.Sync(rev, true, false, t.room.Position())
 		return
@@ -555,6 +585,71 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 		s.follow(ctx, t, group, rev, joined, now)
 		s.tune(ctx, t, st.Media.ID, now)
 	}
+}
+
+// closed tells whether a group is gone because the last one in it closed the
+// film. Then the app is still there; after a restart of Jellyfin it was away.
+func (t *table) closed(now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.began || now.Sub(t.down) < 30*time.Second || now.Sub(t.loaded) < settling {
+		return false
+	}
+	mine := []*Seat{}
+	for _, x := range t.seats {
+		if x.Status == "joined" && x.session != "" {
+			mine = append(mine, x)
+		}
+	}
+	if len(mine) == 0 {
+		return false
+	}
+	for _, x := range mine {
+		x.Status, x.Health, x.Behind, x.tries, x.retry = "shut", "", 0, 0, time.Time{}
+	}
+	t.group, t.began, t.state, t.shut = "", false, "", true
+	t.hold, t.push = time.Time{}, time.Time{}
+	return true
+}
+
+// quit finds the apps that closed the film and still are in the group: their
+// owner did, or killed the player. It would play on without them.
+func (t *table) quit(film *room.Media, position float64, now time.Time) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.hold.IsZero() || now.Sub(t.loaded) < settling || (film.Length > 0 && film.Length-position < 20) {
+		return nil
+	}
+	var out []string
+	in := 0
+	for _, x := range t.seats {
+		if x.Status != "joined" {
+			continue
+		}
+		in++
+		for _, d := range x.Devices {
+			switch {
+			case d.ID != x.session:
+			case same(d.Playing, film.ID):
+				x.on, x.gone = true, time.Time{}
+			case !x.on || d.Playing != "" || now.Before(x.calm) || x.fix || (!x.closed.IsZero() && now.Sub(x.closed) < patience):
+				x.gone = time.Time{} // not yet, or it was us
+			case x.gone.IsZero():
+				x.gone = now
+			case now.Sub(x.gone) >= closing:
+				out = append(out, x.session)
+			}
+		}
+	}
+	if len(out) > 0 && len(out) == in {
+		return out // the group ends with them: see closed
+	}
+	for _, x := range t.seats { // the others go on
+		if x.Status == "joined" && slices.Contains(out, x.session) {
+			x.Status, x.Want, x.session, x.Health, x.Behind = "left", "", "", "", 0
+		}
+	}
+	return out
 }
 
 // pressed tells where an app already plays the film of a party that hasn't
@@ -702,6 +797,17 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 	if on != "" && len(st.Queue) > 0 && st.Queue[0].Kind == "jellyfin" && same(on, st.Queue[0].ID) && !same(on, st.Media.ID) {
 		_ = t.room.Next(st.Host, rev, false)
 		return
+	}
+
+	if g.State == "Playing" || g.State == "Paused" {
+		if out := t.quit(st.Media, position, now); len(out) > 0 {
+			for _, app := range out {
+				if err := s.Client.do(ctx, group, app, "leave", "", 0); err != nil {
+					s.Log.Warn("leave the Jellyfin group", "error", err)
+				}
+			}
+			return
+		}
 	}
 
 	switch g.State {

@@ -5,6 +5,7 @@ using MediaBrowser.Controller.Session;
 using MediaBrowser.Controller.SyncPlay;
 using MediaBrowser.Model.Session;
 using MediaBrowser.Model.SyncPlay;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 
 namespace PartyBridge;
@@ -22,9 +23,18 @@ public sealed class Reports : IAsyncActionFilter
     internal static (long Position, long Age)? Of(string session)
         => Last.TryGetValue(session, out var r) && DateTime.UtcNow - r.At is { TotalMinutes: < 2 } age ? (r.Position, (long)age.TotalMilliseconds) : null;
 
+    /// <summary>What an app last said of itself, and when it did.</summary>
+    internal static (long Position, DateTime At)? Raw(string session) => Last.TryGetValue(session, out var r) ? r : null;
+
     /// <inheritdoc />
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
+        // What only an app that can play in a group says.
+        if (context.ActionDescriptor is ControllerActionDescriptor { ControllerName: "SyncPlay", ActionName: "SyncPlayPing" or "SyncPlayReady" or "SyncPlayBuffering" } && context.HttpContext.User is { } who)
+        {
+            Stand.Heard(who.FindFirst("Jellyfin-Client")?.Value ?? string.Empty, who.FindFirst("Jellyfin-DeviceId")?.Value ?? string.Empty);
+        }
+
         var said = context.ActionArguments.Values.FirstOrDefault(v => v is PlaybackProgressInfo or PlaybackStopInfo);
         var position = (said as PlaybackProgressInfo)?.PositionTicks;
         var at = DateTime.UtcNow;
@@ -69,6 +79,20 @@ internal static class Clock
         lock (g) // as Jellyfin does
         {
             return (At(g, playing, DateTime.UtcNow), g.PlayQueue.GetPlayingItemId());
+        }
+    }
+
+    /// <summary>What a group plays, and from where and when.</summary>
+    internal static Place? Place(ISyncPlayManager groups, Guid id)
+    {
+        if (Find(groups, id) is not { } g)
+        {
+            return null;
+        }
+
+        lock (g)
+        {
+            return new Place(g.PlayQueue.GetPlayingItemId(), g.PlayQueue.GetPlayingItemPlaylistId(), g.PositionTicks, g.LastActivity);
         }
     }
 

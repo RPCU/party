@@ -99,3 +99,14 @@ minute of a video.
   half way, plays on its own and ignores every command, while Jellyfin counts it
   in. `rejoin` sends it the GroupJoined update once more. It never leaves the group
   for that: a group of one would be gone.
+- **Apps that can't play in a group** (`Stand.cs`: Jellyfin for Android TV, Swiftfin,
+  and any app that hasn't answered as one 5 s after it joined): the bridge stands in
+  for them. It says "ready" in their place and drives them with remote-control
+  commands, about a second exact. Jellyfin for Android TV takes pause and play both as
+  a toggle: never send one twice before the app reported. Pressing pause, play or
+  moving in such an app counts for everyone; closing the film leaves the group.
+- **A film that its watcher closes pauses the party** when nobody else watches
+  (`closed`, `quit`, status `shut`); play opens it again there. With others in it,
+  only that person leaves. A group that is gone means a restart of Jellyfin only if
+  Jellyfin was away just before (`table.down`): it was reopened by itself until
+  2026-12-28.
