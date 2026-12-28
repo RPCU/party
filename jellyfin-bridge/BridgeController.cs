@@ -308,6 +308,14 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
 
                 _ = body.Do == "nudge" ? Clock.Nudge(groups, sessions, s.Id, id) : Clock.Reopen(groups, sessions, s, id);
                 break;
+            case "rejoin":
+                if (groups.GetGroup(s, id) is not { } joined || !joined.Participants.Contains(s.UserName))
+                {
+                    return NotFound();
+                }
+
+                _ = Clock.Rejoin(groups, sessions, s, joined);
+                break;
             case "play":
                 Clock.Wait(groups, s, id);
                 request = new PlayGroupRequest(Playlist(body.Item), 0, body.Position);

@@ -131,6 +131,38 @@ internal static class Clock
         await sessions.SendSyncPlayGroupUpdate(session, queue, CancellationToken.None).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Tells an app again that it is in its group. MPV Shim (3.3.0) fails to join
+    /// while its mpv is closed: it then plays the film on its own and ignores the
+    /// group, which counts on it. By now the film has opened an mpv.
+    /// </summary>
+    internal static async Task Rejoin(ISyncPlayManager groups, ISessionManager sessions, SessionInfo app, GroupInfoDto group)
+    {
+        var id = group.GroupId;
+        await sessions.SendSyncPlayGroupUpdate(app.Id, new SyncPlayGroupJoinedUpdate(id, group), CancellationToken.None).ConfigureAwait(false);
+
+        // It asks for the server's time first, and takes no command until then.
+        await Task.Delay(2500).ConfigureAwait(false);
+        switch (groups.GetGroup(app, id)?.State)
+        {
+            case GroupStateType.Playing:
+                await Nudge(groups, sessions, app.Id, id).ConfigureAwait(false);
+                break;
+            case GroupStateType.Waiting when Find(groups, id) is { } g:
+                // The film it has already: it answers that it is ready.
+                SyncPlayPlayQueueUpdate queue;
+                lock (g)
+                {
+                    var q = g.PlayQueue;
+                    queue = new(id, new PlayQueueUpdate(
+                        PlayQueueUpdateReason.NewPlaylist, DateTime.UtcNow, q.GetPlaylist(), q.PlayingItemIndex, At(g, false, DateTime.UtcNow), false, q.ShuffleMode, q.RepeatMode));
+                }
+
+                await sessions.SendSyncPlayGroupUpdate(app.Id, queue, CancellationToken.None).ConfigureAwait(false);
+                break;
+        }
+    }
+
     private static Task Send(ISyncPlayManager groups, ISessionManager sessions, string session, Guid id, SendCommandType what)
     {
         if (Find(groups, id) is not { } g)

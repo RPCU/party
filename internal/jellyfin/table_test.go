@@ -484,3 +484,38 @@ func TestPlayedInTheApp(t *testing.T) {
 		t.Fatalf("%v %v", st.Playing, st.Position)
 	}
 }
+
+// MPV Shim whose mpv was closed as it joined plays on its own.
+func TestDeafApp(t *testing.T) {
+	b, s, r, look := setup(t)
+	b.set(func() { b.app = "Jellyfin MPV Shim" })
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	s.Choose(t.Context(), "p", r, "b", "B", "tv-b")
+	look("joined joined")
+	b.set(func() { b.state, b.at, b.told = "Waiting", 0.01, map[string]float64{"a": 4} })
+	tb := s.table("p", r)
+	later := func(d time.Duration) {
+		s.Tick(t.Context(), map[string]*room.Room{"p": r})
+		tb.mu.Lock()
+		tb.since = tb.since.Add(-d)
+		for _, x := range tb.seats {
+			x.heard, x.calm = x.heard.Add(-d), x.calm.Add(-d)
+		}
+		tb.mu.Unlock()
+		s.Tick(t.Context(), map[string]*room.Room{"p": r})
+	}
+	later(5 * time.Second)
+	if !b.did("rejoin a") || b.did("resume a") {
+		t.Fatalf("%v", b.log)
+	}
+
+	// One that is 18 s ahead all the same.
+	b.set(func() { b.log, b.state, b.at, b.told = nil, "Playing", 100, map[string]float64{"a": 118} })
+	later(16 * time.Second)
+	b.set(func() { b.at, b.told = 116, map[string]float64{"a": 134} })
+	later(16 * time.Second)
+	if !b.did("rejoin a") || b.did("nudge a") || b.did("reopen a") {
+		t.Fatalf("%v", b.log)
+	}
+	_ = look
+}

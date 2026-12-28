@@ -75,6 +75,8 @@ type Seat struct {
 	waits  int       // how often everyone waited for it
 	fix    bool      // its owner asked for help
 	tune   tuning
+	// rejoined is set once it was told again that it is in the group.
+	rejoined bool
 }
 
 type table struct {
@@ -466,7 +468,7 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 			x.tries, x.retry = 0, time.Time{}
 			x.late, x.nudges, x.calm, x.moved, x.closed = 0, 0, time.Time{}, false, time.Time{}
 			x.waits, x.fix, x.Health, x.Behind = 0, false, "", 0
-			x.tune = tuning{}
+			x.tune, x.rejoined = tuning{}, false
 		}
 	}
 	open, ready, first := []*Seat{}, true, ""
@@ -741,6 +743,15 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 		t.room.Sync(rev, false, false, position)
 	case "Waiting":
 		t.room.Sync(rev, st.Playing, false, position)
+		if waited > eager {
+			if app := t.alone(st.Media.ID, now); app != "" {
+				s.Log.Info("telling an app again that it is in a party", "party", st.ID)
+				if err := s.Client.do(ctx, group, app, "rejoin", "", 0); err != nil {
+					s.Log.Warn("tell an app that it is in a party", "error", err)
+				}
+				return
+			}
+		}
 		limit := stuck
 		if ran {
 			limit = patience
@@ -799,6 +810,29 @@ func (t *table) holding(film string, now time.Time) (holding, over bool) {
 // opensAfresh tells the apps that get stuck when an open film is paused, moved
 // and played: Moonfin's player on Android TV.
 func opensAfresh(d Device) bool { return strings.HasPrefix(d.App, "Moonfin for Android TV") }
+
+// deaf tells the apps that can be in a group without knowing it: MPV Shim, when
+// its mpv was closed as it joined.
+func deaf(d Device) bool { return strings.HasPrefix(d.App, "Jellyfin MPV Shim") }
+
+// alone finds such an app that already plays while its group waits for it.
+func (t *table) alone(film string, now time.Time) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, x := range t.seats {
+		if x.Status != "joined" || x.rejoined {
+			continue
+		}
+		for _, d := range x.Devices {
+			if d.ID == x.session && deaf(d) && same(d.Playing, film) && !d.Paused && d.Told != nil {
+				x.rejoined = true
+				t.since = now // it gets its time again
+				return x.session
+			}
+		}
+	}
+	return ""
+}
 
 // gather puts back in place the apps that aren't where their playing group is:
 // some don't start again after a pause, and Jellyfin never notices.
@@ -867,7 +901,7 @@ func (t *table) canWait(x *Seat) bool {
 // it: "nudge", "reopen" or not at all.
 func (x *Seat) check(d Device, film *room.Media, position float64, now time.Time) string {
 	help := func(what string) string {
-		x.late, x.nudges, x.calm, x.moved, x.helped, x.fix = 0, x.nudges+1, now.Add(recovery), what == "nudge", now, false
+		x.late, x.nudges, x.calm, x.moved, x.helped, x.fix = 0, x.nudges+1, now.Add(recovery), what != "reopen", now, false
 		x.Health = "helping"
 		if what == "reopen" {
 			x.tune = tuning{} // it starts with its own choice again
@@ -875,6 +909,9 @@ func (x *Seat) check(d Device, film *room.Media, position float64, now time.Time
 		return what
 	}
 	if x.fix && now.After(x.calm) {
+		if deaf(d) && x.nudges%2 == 0 {
+			return help("rejoin")
+		}
 		return help("reopen")
 	}
 	if !same(d.Playing, film.ID) {
@@ -908,6 +945,9 @@ func (x *Seat) check(d Device, film *room.Media, position float64, now time.Time
 	}
 	if x.late++; x.late < 2 || x.nudges >= maxNudges {
 		return ""
+	}
+	if deaf(d) && x.nudges%2 == 0 { // it follows by itself once it knows its group
+		return help("rejoin")
 	}
 	if frozen || x.moved { // stuck, and it thinks that it plays: only a new player helps
 		return help("reopen")

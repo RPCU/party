@@ -95,3 +95,7 @@ minute of a video.
   sets them once the app has the episode open, at most `maxTunes` times. A track
   changed in the app itself, seen twice, becomes the new choice: never fight the
   person. After a reopen the app has its own choice again, so tuning starts over.
+- **MPV Shim can be deaf** (3.3.0): when its mpv is closed as it joins, it fails
+  half way, plays on its own and ignores every command, while Jellyfin counts it
+  in. `rejoin` sends it the GroupJoined update once more. It never leaves the group
+  for that: a group of one would be gone.
