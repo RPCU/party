@@ -36,6 +36,10 @@ type Device struct {
 	Playing       string
 	Position      *int64
 	Paused        bool
+	// Told is where the app said it was, Age milliseconds ago. Position is only
+	// Jellyfin's guess for now: it moves on even when the app is frozen.
+	Told *int64
+	Age  int64
 }
 
 // Found is a search result.
@@ -66,6 +70,17 @@ type Group struct {
 	ID           string `json:"GroupId"`
 	State        string
 	Participants []string
+	// Position is where the group is now, in Item. An older bridge doesn't say.
+	Position *int64
+	Item     string
+}
+
+// at is the group's position in a film, in seconds.
+func (g Group) at(film string) (float64, bool) {
+	if g.Position == nil || !same(g.Item, film) {
+		return 0, false
+	}
+	return float64(*g.Position) / ticks, true
 }
 
 // Client talks to the RPCU Party Bridge plugin.

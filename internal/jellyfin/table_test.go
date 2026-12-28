@@ -26,6 +26,8 @@ type bridge struct {
 	hidden map[string]bool // account and film
 	log    []string
 	groups int
+	at     float64            // where the group is, in film f; 0 is an old bridge
+	told   map[string]float64 // where an app says it is
 }
 
 func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +35,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	q, path := r.URL.Query(), strings.TrimPrefix(r.URL.Path, "/PartyBridge/")
 	group := map[string]any{"GroupId": "g", "State": b.state, "Participants": b.in}
+	if b.at > 0 {
+		group["Position"], group["Item"] = int64(b.at*ticks), "f"
+	}
 	switch {
 	case path == "Account" && q.Get("subject") != "stranger":
 		json.NewEncoder(w).Encode(Account{ID: q.Get("subject"), Name: q.Get("subject")})
@@ -45,7 +50,12 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "Devices":
 		list := []Device{}
 		if u := q.Get("user"); b.open[u] {
-			list = append(list, Device{ID: "s-" + u, App: "mpv", Name: "tv-" + u})
+			d := Device{ID: "s-" + u, App: "mpv", Name: "tv-" + u}
+			if told, ok := b.told[u]; ok {
+				guess, was := int64((told+1)*ticks), int64(told*ticks)
+				d.Playing, d.Position, d.Told = "f", &guess, &was
+			}
+			list = append(list, d)
 		}
 		json.NewEncoder(w).Encode(list)
 	case path == "Groups":
@@ -352,4 +362,59 @@ func TestAnotherAccount(t *testing.T) {
 		t.Fatalf("%v", b.log)
 	}
 	look("joined none") // to choose again
+}
+
+// An app that doesn't start again after a pause is helped, the others are left
+// alone, and it doesn't drag the party back.
+func TestFrozenApp(t *testing.T) {
+	b, s, r, look := setup(t)
+	s.Choose(t.Context(), "p", r, "a", "A", "tv-a")
+	s.Choose(t.Context(), "p", r, "b", "B", "tv-b")
+	look("joined joined")
+	b.set(func() { b.state, b.at = "Playing", 100 })
+	look("joined joined")
+	tb := s.table("p", r)
+	// said lets both apps speak, long enough after the last time.
+	said := func(at, a, bb float64) {
+		t.Helper()
+		b.set(func() { b.at, b.told = at, map[string]float64{"a": a, "b": bb} })
+		tb.mu.Lock()
+		tb.since = tb.since.Add(-10 * time.Second)
+		for _, x := range tb.seats {
+			x.heard, x.calm = x.heard.Add(-10*time.Second), x.calm.Add(-10*time.Second)
+		}
+		tb.mu.Unlock()
+		look("joined joined")
+	}
+	said(110, 110.4, 17.7)
+	if b.did("restart b") || b.did("nudge b") {
+		t.Fatal("helped after one report: it may only be loading")
+	}
+	said(115, 114.8, 17.7)
+	if !b.did("restart b") || b.did("restart a") || b.did("nudge a") {
+		t.Fatalf("%v", b.log)
+	}
+	if p := r.Position(); p < 114 || p > 117 {
+		t.Fatalf("the party is at %v, dragged by the frozen app", p)
+	}
+	said(120, 120, 109) // it plays again, but late
+	said(125, 125, 114)
+	said(130, 130, 119)
+	if !b.did("nudge b") {
+		t.Fatalf("not moved: %v", b.log)
+	}
+	for at := 135.0; at < 400; at += 5 {
+		said(at, at, 17.7)
+	}
+	n := 0
+	b.set(func() {
+		for _, l := range b.log {
+			if strings.HasPrefix(l, "nudge") || strings.HasPrefix(l, "restart") {
+				n++
+			}
+		}
+	})
+	if n != maxNudges || b.did("nudge a") || b.did("restart a") {
+		t.Fatalf("helped %d times: %v", n, b.log)
+	}
 }

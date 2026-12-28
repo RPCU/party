@@ -65,5 +65,6 @@ public sealed class Registrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost) =>
         serviceCollection
             .AddSingleton<IConfigureOptions<MvcOptions>>(new ConfigureOptions<MvcOptions>(o => o.Filters.Add<PairedFiles>()))
-            .AddSingleton<IStartupFilter, PageButton>();
+            .AddSingleton<IStartupFilter, PageButton>()
+            .AddHostedService<Reports>();
 }

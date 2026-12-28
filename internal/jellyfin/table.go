@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -19,6 +20,13 @@ const (
 	eager = 4 * time.Second
 	// An app that leaves this soon after a new film began didn't mean it.
 	settling = 10 * time.Second
+	// An app this far from its group, twice in a row, is put back in place: apps
+	// correct less than that by themselves.
+	astray = 3.0
+	// How long an app has to get there, and how often it is helped in one film: a
+	// connection that is too slow would only get worse.
+	recovery  = 12 * time.Second
+	maxNudges = 6
 )
 
 // Seat is a person and the app they watch in.
@@ -45,6 +53,13 @@ type Seat struct {
 	exact   string // the session to take among apps with one name
 	denied  bool   // the account can't see it
 	changed int    // how often the account was changed
+
+	heard  time.Time // when the app last said where it is
+	told   int64     // and where that was
+	late   int       // how often in a row it was elsewhere than the group
+	nudges int       // how often it was helped in this film
+	moved  bool      // being put in place wasn't enough yet
+	calm   time.Time // leave it alone until then
 }
 
 type table struct {
@@ -426,6 +441,7 @@ func (s *Supervisor) play(ctx context.Context, t *table, st room.State) {
 		clear(t.seen)
 		for _, x := range t.seats {
 			x.tries, x.retry = 0, time.Time{}
+			x.late, x.nudges, x.calm, x.moved = 0, 0, time.Time{}, false
 		}
 	}
 	open, ready, first := []*Seat{}, true, ""
@@ -575,6 +591,10 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 	waited := now.Sub(t.since)
 	push := t.push
 	on := "" // what the group's first app plays
+	exact, known := g.at(st.Media.ID)
+	if known && g.State != "Idle" {
+		position = exact
+	}
 	// An app tells its position now and then: only a new one says something.
 	for _, x := range t.seats {
 		for _, d := range x.Devices {
@@ -584,7 +604,7 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 			if d.ID != x.session || d.Position == nil || !same(d.Playing, st.Media.ID) {
 				continue
 			}
-			if old, ok := t.seen[d.ID]; ok && old != *d.Position && x.session == session {
+			if old, ok := t.seen[d.ID]; ok && old != *d.Position && x.session == session && !known {
 				// What arrives is a little old: only a real difference counts.
 				if told := float64(*d.Position) / ticks; position < told-0.5 || position > told+3 {
 					position = told
@@ -608,6 +628,9 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 			t.mu.Unlock()
 		}
 		t.room.Sync(rev, true, true, position)
+		if known {
+			s.gather(ctx, t, group, st.Media, exact, now)
+		}
 	case "Paused":
 		if st.Playing && now.Before(push) {
 			return // play was just asked for
@@ -634,6 +657,53 @@ func (s *Supervisor) follow(ctx context.Context, t *table, group string, rev int
 				return
 			}
 			t.room.Sync(rev, false, false, position)
+		}
+	}
+}
+
+// gather puts back in place the apps that aren't where their playing group is:
+// some don't start again after a pause, and Jellyfin never notices.
+func (s *Supervisor) gather(ctx context.Context, t *table, group string, film *room.Media, position float64, now time.Time) {
+	type help struct{ session, app, what string }
+	var todo []help
+	t.mu.Lock()
+	for _, x := range t.seats {
+		if x.Status != "joined" || (film.Length > 0 && film.Length-position < 20) {
+			continue
+		}
+		for _, d := range x.Devices {
+			if d.ID != x.session || d.Told == nil || !same(d.Playing, film.ID) {
+				continue
+			}
+			age := time.Duration(d.Age) * time.Millisecond
+			at := now.Add(-age)
+			// Only what it said since the group plays, and once.
+			if at.Sub(x.heard) < time.Second/2 || at.Sub(t.since) < 4*time.Second || at.Before(x.calm) {
+				continue
+			}
+			frozen := *d.Told == x.told
+			x.heard, x.told = at, *d.Told
+			off := float64(*d.Told)/ticks - (position - age.Seconds())
+			if off < astray && off > -astray {
+				x.late, x.moved = 0, false
+				continue
+			}
+			if x.late++; x.late < 2 || x.nudges >= maxNudges {
+				continue
+			}
+			what := "nudge"
+			if frozen || x.moved { // it thinks that it plays: "play" alone does nothing
+				what = "restart"
+			}
+			x.late, x.nudges, x.calm, x.moved = 0, x.nudges+1, now.Add(recovery), what == "nudge"
+			todo = append(todo, help{x.session, d.App, what})
+			s.Log.Info("an app is not where its party is, helping it", "app", d.App, "off", math.Round(off), "how", what)
+		}
+	}
+	t.mu.Unlock()
+	for _, h := range todo {
+		if err := s.Client.do(ctx, group, h.session, h.what, "", 0); err != nil {
+			s.Log.Warn("help an app back in its party", "app", h.app, "error", err)
 		}
 	}
 }

@@ -13,6 +13,7 @@ using MediaBrowser.Controller.Session;
 using MediaBrowser.Controller.SyncPlay;
 using MediaBrowser.Controller.SyncPlay.PlaybackRequests;
 using MediaBrowser.Controller.SyncPlay.Requests;
+using MediaBrowser.Model.SyncPlay;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -25,8 +26,11 @@ public record Account(Guid Id, string Name);
 /// <summary>Whether an account can still be used, and its name today.</summary>
 public record State(string Name, bool Works);
 
-/// <summary>An open app.</summary>
-public record Device(string Id, string App, string Name, Guid? Playing, long? Position, bool Paused);
+/// <summary>An open app. Told is where it said it was, Age milliseconds ago; Position is Jellyfin's guess for now.</summary>
+public record Device(string Id, string App, string Name, Guid? Playing, long? Position, bool Paused, long? Told, long Age);
+
+/// <summary>A group, with where it is and in what.</summary>
+public record Shared(Guid GroupId, GroupStateType State, IReadOnlyList<string> Participants, long? Position, Guid? Item);
 
 /// <summary>Something to watch.</summary>
 public record Found(Guid Id, string Type, string Title, string? By, long? Length, int? Year);
@@ -137,7 +141,8 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
     [HttpGet("Devices")]
     public IEnumerable<Device> Devices([FromQuery, Required] Guid user) => sessions.Sessions
         .Where(s => user != Guid.Empty && s.UserId == user && s.SessionControllers.Any(c => c.IsSessionActive))
-        .Select(s => new Device(s.Id, s.Client, s.DeviceName, s.NowPlayingItem?.Id, s.PlayState?.PositionTicks, s.PlayState?.IsPaused ?? false));
+        .Select(s => (s, Told: Reports.Of(s.Id)))
+        .Select(x => new Device(x.s.Id, x.s.Client, x.s.DeviceName, x.s.NowPlayingItem?.Id, x.s.PlayState?.PositionTicks, x.s.PlayState?.IsPaused ?? false, x.Told?.Position, x.Told?.Age ?? 0));
 
     /// <summary>Films and series someone may watch, the episodes of one series, or one item.</summary>
     [HttpGet("Items")]
@@ -197,8 +202,16 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
 
     /// <summary>The group as one of its members sees it.</summary>
     [HttpGet("Groups/{id:guid}")]
-    public ActionResult<object> Get(Guid id, [FromQuery, Required] string session) =>
-        Find(session) is { } s && groups.GetGroup(s, id) is { } info ? Ok(info) : NotFound();
+    public ActionResult<Shared> Get(Guid id, [FromQuery, Required] string session)
+    {
+        if (Find(session) is not { } s || groups.GetGroup(s, id) is not { } info)
+        {
+            return NotFound();
+        }
+
+        var now = Clock.Now(groups, id, info.State == GroupStateType.Playing);
+        return new Shared(info.GroupId, info.State, info.Participants, now?.Position, now?.Item);
+    }
 
     // Jellyfin's web player turns a lone episode into the rest of its series, then
     // fails because the group has only one. With another episode behind it, it
@@ -230,7 +243,18 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         {
             case "join": groups.JoinGroup(s, new JoinGroupRequest(id), CancellationToken.None); break;
             case "leave": groups.LeaveGroup(s, new LeaveGroupRequest(), CancellationToken.None); break;
-            case "play": request = new PlayGroupRequest(Playlist(body.Item), 0, body.Position); break;
+            case "nudge" or "restart":
+                if (groups.GetGroup(s, id) is not { State: GroupStateType.Playing } g || !g.Participants.Contains(s.UserName))
+                {
+                    return NotFound();
+                }
+
+                _ = Clock.Nudge(groups, sessions, s.Id, id, body.Do == "restart");
+                break;
+            case "play":
+                Clock.Wait(groups, s, id);
+                request = new PlayGroupRequest(Playlist(body.Item), 0, body.Position);
+                break;
             case "pause": request = new PauseGroupRequest(); break;
             case "resume": request = new UnpauseGroupRequest(); break;
             case "seek": request = new SeekGroupRequest(body.Position); break;
