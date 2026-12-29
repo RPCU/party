@@ -68,6 +68,7 @@ export class Chat {
     if (this.lines.size > most) this.remove(this.lines.keys().next().value)
     if (down || l.user === this.on.me) log.scrollTop = log.scrollHeight
     if (l.user !== this.on.me) this.count(1)
+    this.on.sound(l.user === this.on.me ? 'sent' : 'message')
     if (this.over.checked && !this.overRow.hidden) this.float(l)
   }
 

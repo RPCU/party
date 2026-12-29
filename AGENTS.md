@@ -89,6 +89,9 @@ minute of a video.
 - **The chat** (`server/chat.go`, `static/chat.js`) is in memory only: gone with the
   party and after a restart. It must never reach the log, the history or Discord.
   Everyone deletes their own messages, the host all. Show text with `textContent`.
+- **Sounds** (`static/sounds.js`) are made with Web Audio, so there are no files and the
+  CSP needs no `media-src`. A new reaction needs a recipe there. Only live events ring,
+  never the messages loaded with the page.
 - Moonfin on Android TV gives `DisplayMessage` to Android's notifications, which a
   TV doesn't show over a film: that is why it isn't in `brief`.
 - History (`store/history.go`) is only for those who took part. An evening has its

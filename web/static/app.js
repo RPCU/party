@@ -1,6 +1,7 @@
 import { Clock, Player, position } from './sync.js'
 import { quick } from './quick.js'
 import { Chat } from './chat.js'
+import { Sounds } from './sounds.js'
 
 const $ = id => document.getElementById(id)
 const main = $('main')
@@ -421,7 +422,7 @@ class Party {
     es.addEventListener('chat', e => this.chat.all(JSON.parse(e.data)))
     es.addEventListener('say', e => this.chat.add(JSON.parse(e.data)))
     es.addEventListener('unsay', e => this.chat.remove(JSON.parse(e.data).id))
-    es.addEventListener('react', e => { const r = JSON.parse(e.data); this.fly(r.emoji, r.name) })
+    es.addEventListener('react', e => { const r = JSON.parse(e.data); this.fly(r.emoji, r.name); this.sounds.play(r.emoji) })
     es.onerror = async () => {
       if (this.over) return
       this.note('net', 'warn', 'Connection lost. Coming back…')
@@ -509,8 +510,9 @@ class Party {
       h('div', { className: 'now' }, u.play, h('span', { className: 'txt' }, u.name, u.by), u.status, u.back, u.ahead, u.stop, u.next, u.vol, u.full),
       h('div', { className: 'seek' }, u.at, u.seek, u.length),
       h('div', { className: 'under' }, u.react, u.chat, u.fix, u.remote), u.tracks)
+    this.sounds ??= new Sounds()
     this.chat = new Chat({
-      h, icon, clip, me: me.id, host: () => this.s?.host === me.id, over: u.fly,
+      h, icon, clip, me: me.id, host: () => this.s?.host === me.id, over: u.fly, sound: name => this.sounds.play(name),
       send: attempt((what, more) => this.send(what, more).then(() => true)),
       unread: n => { u.unread = n; u.chat.lastChild.textContent = n ? `Chat (${n})` : 'Chat'; u.chat.classList.toggle('primary', n > 0); this.name() },
       away: on => { u.chat.hidden = !on },
@@ -518,12 +520,13 @@ class Party {
     u.shareRow = h('label', { className: 'check' }, u.shared, 'Everyone can control')
     u.openRow = h('label', { className: 'check', title: 'Everyone signed in sees this party on the home page, with who is in it, and can join' }, u.open, 'Open to everyone signed in')
     u.hereRow = h('label', { className: 'check' }, u.here, 'Play on this device')
+    u.soundRow = h('label', { className: 'check' }, h('input', { type: 'checkbox', checked: this.sounds.on, onchange: e => this.sounds.set(e.target.checked) }), 'Sounds for messages and reactions')
     main.replaceChildren(h('div', { className: 'party' },
       h('div', { className: 'party-head' }, h('div', { className: 'name' }, u.title, u.rename), h('button', { className: 'btn primary', type: 'button', onclick: () => this.invite() }, icon('link'), 'Copy invite link'),
         h('button', { className: 'btn quiet', type: 'button', onclick: () => this.leave() }, 'Leave'), u.end),
       h('div', {}, u.plan, u.notes, u.mine.box, u.frame = h('div', { className: 'stage', onmousemove: () => this.wake(), ontouchstart: () => this.wake() }, u.video, u.stage, u.fly, u.bar), h('div', { className: 'more' }, finder('Add', what => this.add(what)))),
       h('div', { className: 'side' },
-        h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.openRow, u.hereRow)),
+        h('section', {}, h('h2', {}, 'People'), u.people, h('p', { className: 'hint' }, u.shareRow, u.openRow, u.hereRow, u.soundRow)),
         this.chat.box,
         h('section', {}, h('h2', {}, 'Up next', u.clear), u.queue))))
     this.chat.watch()
