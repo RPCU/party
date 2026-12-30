@@ -47,6 +47,9 @@
     .rpcu-action { display: inline-flex; align-items: center; gap: 8px; margin: 0; padding: 9px 16px; border: 1px solid rgb(255 255 255 / .18); border-radius: 999px; background: rgb(255 255 255 / .08); color: inherit; font: inherit; font-weight: 500; cursor: pointer; }
     .rpcu-action:hover, .rpcu-action:focus-visible { border-color: #42b0e5; background: rgb(66 176 229 / .2); outline: none; }
     .rpcu-action .material-icons { font-size: 1.3em; }
+    .rpcu-convert { display: flex; gap: 10px; align-items: flex-start; max-width: 46em; margin: 0 0 1.2em; padding: 10px 14px; border: 1px solid rgb(240 180 60 / .5); border-radius: 12px; background: rgb(240 180 60 / .1); line-height: 1.4; }
+    .rpcu-convert .material-icons { color: #f0b43c; font-size: 1.3em; }
+    .rpcu-convert a { color: #42b0e5; }
     .party-banner { position: fixed; z-index: 900; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 12px;
       width: max-content; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 10px 10px 10px 18px; border: 1px solid #42b0e5; border-radius: 14px; background: #18213a; color: #eef2fb; box-shadow: 0 8px 30px rgb(0 0 0 / .5); }
     .party-banner div { min-width: 0; }
@@ -55,6 +58,53 @@
     .party-banner button { flex: none; padding: 9px 16px; border: 0; border-radius: 10px; background: #42b0e5; color: #071225; font: inherit; font-weight: 600; cursor: pointer; }
     .party-banner button:last-child { padding: 9px 12px; background: none; color: inherit; }
     .party-banner button:disabled { opacity: .5; }` }))
+
+  // converts tells why this browser can't play a version's video as it is, as
+  // Jellyfin's web player decides it (its device profile): Jellyfin then converts
+  // it while it plays, which a big film can be too slow for. Nothing when it can.
+  // can(type) is canPlayType; hdr is whether the web player sends HDR there.
+  // BEGIN converts
+  const converts = (streams, can, hdr) => {
+    const v = streams.find(m => m.Type === 'Video')
+    if (!v) return ''
+    const codec = (v.Codec || '').toLowerCase(), profile = (v.Profile || '').toLowerCase(), deep = (v.BitDepth || 8) > 8 || /10/.test(profile)
+    const range = v.VideoRangeType || 'SDR'
+    const ok = t => !!can(`video/mp4; codecs="${t}"`).replace(/no/, '')
+    const fine = {
+      h264: !deep,
+      hevc: (ok('hvc1.1.L120') || ok('hev1.1.L120') || ok('hvc1.1.0.L120') || ok('hev1.1.0.L120')) && (!deep || ok('hvc1.2.4.L123') || ok('hev1.2.4.L123')),
+      av1: ok('av01.0.15M.08') && ok('av01.0.15M.10'),
+      vp9: !!can('video/webm; codecs="vp9"').replace(/no/, ''),
+    }[codec]
+    if (!fine) return { h264: 'its 10-bit H.264 video', hevc: `its ${deep ? '10-bit ' : ''}HEVC video`, av1: 'its AV1 video', vp9: 'its VP9 video' }[codec] || `its ${{ mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', msmpeg4v3: 'DivX', vc1: 'VC-1', wmv3: 'WMV' }[codec] || codec.toUpperCase() || 'video'} video`
+    // Dolby Vision plays from its HDR10 or SDR layer, when it has one.
+    if (/^DOVI$|DOVIInvalid|DOVIWithEL$/.test(range)) return 'its Dolby Vision video'
+    if (/HDR10|HLG/.test(range) && !hdr) return 'its HDR video'
+    return ''
+  }
+  // END converts
+  // Whether the web player sends HDR to this browser, as Jellyfin's web player decides it.
+  const hdr = (ua => {
+    const mac = /Macintosh/.test(ua), mobile = /Mobi|Android|iPhone|iPad|iPod/.test(ua)
+    const v = re => +(ua.match(re)?.[1] || 0)
+    if (/Edg\//.test(ua)) return v(/Edg\/(\d+)/) >= 121
+    if (/Firefox\//.test(ua)) return mac && v(/Firefox\/(\d+)/) >= 100
+    if (/Chrome\//.test(ua)) return !mobile
+    return /Safari\//.test(ua) && (mac || /iPhone|iPad|iPod/.test(ua))
+  })(navigator.userAgent)
+
+  // warning says when this browser would have the film converted while it plays.
+  const warning = item => {
+    const sources = (item.MediaSources || []).filter(m => m.MediaStreams?.length)
+    if (!sources.length || !['Movie', 'Episode'].includes(item.Type)) return null
+    const video = document.createElement('video'), can = t => video.canPlayType(t)
+    const why = sources.map(m => converts(m.MediaStreams, can, hdr))
+    if (why.some(w => !w)) return null // one version plays as it is
+    return el('p', { className: 'rpcu-convert', role: 'note' },
+      el('span', { className: 'material-icons warning', 'aria-hidden': 'true' }),
+      el('span', { textContent: `This browser can't play ${why[0]} as it is, so Jellyfin converts it while it plays, and it may keep stopping. For this one, use Jellyfin Media Player or the Jellyfin app on your TV. ` },
+        el('a', { href: 'https://jellyfin.org/downloads/clients/', target: '_blank', rel: 'noopener', textContent: 'Get an app' })))
+  }
 
   // when says a time in words, in the time zone of who reads it.
   const when = ms => new Date(ms).toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
@@ -113,12 +163,15 @@
     const under = page.querySelector('.detailPagePrimaryContent')
     if (!id || !under || !window.ApiClient) return
     page.querySelector('.btnParty')?.remove()
+    page.querySelector('.rpcu-convert')?.remove()
     const item = await ApiClient.getItem(ApiClient.getCurrentUserId(), id)
     if (!kinds.includes(item.Type) || item.LocationType === 'Virtual' || page.querySelector('.btnParty')) return
     style()
     // Shared with Jellysweep's button.
     const row = page.querySelector('.rpcu-actions') || el('div', { className: 'rpcu-actions focuscontainer-x' })
     if (!row.isConnected) under.prepend(row)
+    const note = warning(item)
+    if (note) row.after(note)
     row.prepend(el('button', { type: 'button', className: 'btnParty rpcu-action emby-button', onclick: () => dialog(item) },
       el('span', { className: 'material-icons groups', 'aria-hidden': 'true' }), 'Watch together'))
   }
