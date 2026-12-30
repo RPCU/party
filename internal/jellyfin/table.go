@@ -54,11 +54,15 @@ type Seat struct {
 	// less than zero is ahead.
 	Health string `json:"health,omitempty"`
 	Behind int    `json:"behind,omitempty"`
+	// Slow is a joined app that Jellyfin converts for, slower than it plays: it
+	// will keep stopping. Another app, or another browser, plays the file as it is.
+	Slow bool `json:"slow,omitempty"`
 
 	Devices []Device `json:"-"`
 
 	account string
-	login   string // the account's name, as groups list it
+	login   string    // the account's name, as groups list it
+	crawls  time.Time // since when its conversion is too slow
 	session string
 	tries   int
 	retry   time.Time
@@ -260,7 +264,7 @@ func (s *Supervisor) Tick(ctx context.Context, parties map[string]*room.Room) {
 }
 
 func equal(a, b Seat) bool {
-	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind &&
+	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind && a.Slow == b.Slow &&
 		slices.EqualFunc(a.Devices, b.Devices, func(x, y Device) bool { return x.ID == y.ID && x.Name == y.Name })
 }
 
@@ -414,6 +418,7 @@ func (s *Supervisor) look(ctx context.Context, t *table, film string) {
 				return
 			}
 			x.account, x.login, x.Devices = account, login, devices
+			defer x.converting(time.Now()) // once the app in use is known
 			if x.Status == "account" {
 				x.Status = "none"
 				if x.Want != "" {
@@ -1232,4 +1237,29 @@ func (s *Supervisor) Control(ctx context.Context, id string, r *room.Room, what 
 		}
 	}
 	return s.Client.do(ctx, group, session, what, "", position)
+}
+
+// Too slow is converting under this share of real time, for this long: right
+// after a start or a jump, a conversion is slow for a few seconds anyway.
+const (
+	crawling  = 0.9
+	crawlTime = 15 * time.Second
+)
+
+// converting notes whether the app in use gets its video converted too slowly.
+func (x *Seat) converting(now time.Time) {
+	slow := false
+	for _, d := range x.Devices {
+		if x.Status == "joined" && d.ID == x.session && d.Speed != nil && *d.Speed < crawling {
+			slow = true
+		}
+	}
+	switch {
+	case !slow:
+		x.crawls, x.Slow = time.Time{}, false
+	case x.crawls.IsZero():
+		x.crawls = now
+	default:
+		x.Slow = now.Sub(x.crawls) >= crawlTime
+	}
 }

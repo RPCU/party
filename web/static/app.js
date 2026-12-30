@@ -874,6 +874,10 @@ class Party {
     else this.note('late')
     if (m && !s.starts && !s.playing && s.position < 1 && new Set(s.members.map(x => x.user)).size === 1) this.note('alone', 'good', 'Loaded. Send the invite link to your friends, then press play when everyone is here.')
     else this.note('alone')
+    // Jellyfin converts the film for this app more slowly than it plays: it will keep stopping.
+    const crawl = film && seats.find(x => x.user === me.id && x.status === 'joined' && x.slow)
+    if (crawl) this.note('slow', 'warn', `Jellyfin can't convert this film fast enough for ${crawl.device || 'your player'}, so it will keep stopping. Watch it in an app that plays the file as it is: Jellyfin Media Player on a computer, or Jellyfin on your TV.`, h('a', { className: 'btn', href: 'https://jellyfin.org/downloads/clients/', target: '_blank', rel: 'noopener' }, 'Get an app'))
+    else this.note('slow')
 
     if (this.pad) {
       const { pad } = this
@@ -944,7 +948,7 @@ class Party {
     }
     if (film) for (const x of this.films?.seats ?? []) all.set(x.user, { ...x, state: x.status })
     this.ui.people.replaceChildren(...[...all.values()].map(x => {
-      const [tone, text] = this.s.media ? (x.state === 'joined' && health(x)) || labels[x.state] || ['', ''] : ['good', 'Here']
+      const [tone, text] = this.s.media ? (x.state === 'joined' && x.slow && ['warn', 'Too slow to convert']) || (x.state === 'joined' && health(x)) || labels[x.state] || ['', ''] : ['good', 'Here']
       const where = x.device && x.device !== 'Browser' ? x.device : ''
       return h('div', { className: 'row' }, h('span', { className: 'txt' }, h('b', {}, x.name + (x.user === me.id ? ' (you)' : '')), h('small', {}, [x.user === this.s.host ? 'Host' : '', where].filter(Boolean).join(' · '))), h('span', { className: `pill ${tone}` }, text))
     }))

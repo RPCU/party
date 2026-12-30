@@ -40,6 +40,9 @@ type Device struct {
 	// Jellyfin's guess for now: it moves on even when the app is frozen.
 	Told *int64
 	Age  int64
+	// Speed is how fast Jellyfin converts its video, 1 being real time: nil when
+	// it plays the file as it is, or with an older bridge.
+	Speed *float64
 }
 
 // Found is a search result.

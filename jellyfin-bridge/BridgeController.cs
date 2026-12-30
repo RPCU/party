@@ -30,7 +30,7 @@ public record Account(Guid Id, string Name);
 public record State(string Name, bool Works);
 
 /// <summary>An open app. Told is where it said it was, Age milliseconds ago; Position is Jellyfin's guess for now.</summary>
-public record Device(string Id, string App, string Name, Guid? Playing, long? Position, bool Paused, long? Told, long Age);
+public record Device(string Id, string App, string Name, Guid? Playing, long? Position, bool Paused, long? Told, long Age, double? Speed = null);
 
 /// <summary>A group, with where it is and in what.</summary>
 public record Shared(Guid GroupId, GroupStateType State, IReadOnlyList<string> Participants, long? Position, Guid? Item);
@@ -160,7 +160,21 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
     public IEnumerable<Device> Devices([FromQuery, Required] Guid user) => sessions.Sessions
         .Where(s => user != Guid.Empty && s.UserId == user && s.SessionControllers.Any(c => c.IsSessionActive))
         .Select(s => (s, Told: Reports.Of(s.Id)))
-        .Select(x => new Device(x.s.Id, x.s.Client, x.s.DeviceName, x.s.NowPlayingItem?.Id, x.s.PlayState?.PositionTicks, x.s.PlayState?.IsPaused ?? false, x.Told?.Position, x.Told?.Age ?? 0));
+        .Select(x => new Device(x.s.Id, x.s.Client, x.s.DeviceName, x.s.NowPlayingItem?.Id, x.s.PlayState?.PositionTicks, x.s.PlayState?.IsPaused ?? false, x.Told?.Position, x.Told?.Age ?? 0, Speed(x.s)));
+
+    /// <summary>How fast Jellyfin converts the video an app plays, 1 being real time; nothing when it plays the file as it is.</summary>
+    private double? Speed(SessionInfo s)
+    {
+        if (s.TranscodingInfo is not { IsVideoDirect: false, Framerate: > 0 } t || s.NowPlayingItem is not { } item)
+        {
+            return null;
+        }
+
+        var streams = item.MediaStreams ?? library.GetItemById(item.Id)?.GetMediaStreams() ?? [];
+        var video = streams.FirstOrDefault(m => m.Type == MediaStreamType.Video);
+        var fps = video?.RealFrameRate ?? video?.AverageFrameRate;
+        return fps is > 0 ? Math.Round(t.Framerate.Value / fps.Value, 2) : null;
+    }
 
     /// <summary>The tracks of what an app plays.</summary>
     [HttpGet("Tracks")]

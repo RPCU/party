@@ -699,3 +699,40 @@ func TestATestOfThePlayer(t *testing.T) {
 		t.Fatal("while the film is on:", err)
 	}
 }
+
+func TestConverting(t *testing.T) {
+	speed := func(v float64) *float64 { return &v }
+	start := time.Date(2026, 12, 30, 17, 0, 0, 0, time.UTC)
+	x := &Seat{Status: "joined", session: "tv", Devices: []Device{{ID: "tv", Speed: speed(0.5)}, {ID: "phone", Speed: speed(2)}}}
+	for _, step := range []struct {
+		after time.Duration
+		speed *float64
+		slow  bool
+	}{
+		{0, speed(0.5), false},                // slow right after a start: not yet
+		{10 * time.Second, speed(0.5), false}, // still under 15 s
+		{16 * time.Second, speed(0.5), true},
+		{20 * time.Second, speed(1.4), false}, // caught up
+		{21 * time.Second, speed(0.6), false}, // counts again from here
+		{30 * time.Second, nil, false},        // plays the file as it is
+	} {
+		x.Devices[0].Speed = step.speed
+		x.converting(start.Add(step.after))
+		if x.Slow != step.slow {
+			t.Fatalf("after %v at speed %v: slow = %v, want %v", step.after, step.speed, x.Slow, step.slow)
+		}
+	}
+	// Only the app in use counts, and only once it joined.
+	x.Devices[0].Speed, x.crawls = speed(0.5), start
+	x.Status = "open"
+	if x.converting(start.Add(time.Minute)); x.Slow {
+		t.Fatal("an app that hasn't joined is slow")
+	}
+	x.Status, x.session = "joined", "phone"
+	x.Devices[1].Speed = speed(0.5)
+	x.converting(start)
+	x.Devices[1].Speed = speed(3)
+	if x.converting(start.Add(time.Minute)); x.Slow {
+		t.Fatal("the phone in use is fast, yet slow")
+	}
+}
