@@ -447,6 +447,11 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		err = s.films.Test(r.Context(), id, x, p.Subject, p.Name, short(in.Screen, "", 80))
+	case "browser":
+		// What the page found of its own browser: a few plain words, or nothing.
+		if why := short(in.Text, "", 40); film && reason.MatchString(why) {
+			s.films.Browser(id, x, p.Subject, p.Name, why)
+		}
 	case "screen":
 		if s.films != nil {
 			s.films.Choose(r.Context(), id, x, p.Subject, p.Name, short(in.Screen, "", 80))
@@ -574,3 +579,6 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, http.StatusOK, map[string]any{"found": out})
 }
+
+// reason is what a page may say of its browser: "10-bit HEVC video" and the like.
+var reason = regexp.MustCompile(`^[A-Za-z0-9 .-]*$`)
