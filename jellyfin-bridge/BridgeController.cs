@@ -8,6 +8,7 @@ using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
@@ -36,7 +37,10 @@ public record Device(string Id, string App, string Name, Guid? Playing, long? Po
 public record Shared(Guid GroupId, GroupStateType State, IReadOnlyList<string> Participants, long? Position, Guid? Item);
 
 /// <summary>Something to watch.</summary>
-public record Found(Guid Id, string Type, string Title, string? By, long? Length, int? Year);
+public record Found(Guid Id, string Type, string Title, string? By, long? Length, int? Year, IReadOnlyList<Video>? Videos = null);
+
+/// <summary>The video of one version of a film, enough for a page to tell whether its browser plays it as it is.</summary>
+public record Video(string Codec, string? Profile, int? BitDepth, string Range);
 
 /// <summary>A new group and its first member.</summary>
 public record NewGroup([Required] string Session, [Required] string Name);
@@ -295,8 +299,24 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         }
 
         return Ok(found.Select(i => i is Episode e
-            ? new Found(i.Id, "Episode", $"S{e.ParentIndexNumber ?? 0:00}E{e.IndexNumber ?? 0:00} {e.Name}", e.SeriesName, i.RunTimeTicks, i.ProductionYear)
-            : new Found(i.Id, i.GetType().Name, i.Name, null, i.RunTimeTicks, i.ProductionYear)));
+            ? new Found(i.Id, "Episode", $"S{e.ParentIndexNumber ?? 0:00}E{e.IndexNumber ?? 0:00} {e.Name}", e.SeriesName, i.RunTimeTicks, i.ProductionYear, Videos(i))
+            : new Found(i.Id, i.GetType().Name, i.Name, null, i.RunTimeTicks, i.ProductionYear, Videos(i))));
+    }
+
+    /// <summary>The video of each version of a film or an episode.</summary>
+    private static List<Video>? Videos(BaseItem i)
+    {
+        if (i is not (Movie or Episode) || i is not IHasMediaSources h)
+        {
+            return null;
+        }
+
+        var all = h.GetMediaSources(false)
+            .Select(s => s.MediaStreams?.FirstOrDefault(m => m.Type == MediaStreamType.Video))
+            .OfType<MediaStream>()
+            .Select(m => new Video(m.Codec ?? string.Empty, m.Profile, m.BitDepth, m.VideoRangeType.ToString()))
+            .ToList();
+        return all.Count > 0 ? all : null;
     }
 
     /// <summary>Makes a group.</summary>

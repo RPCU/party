@@ -43,6 +43,17 @@ type Media struct {
 	By     string  `json:"by,omitempty"`
 	Art    string  `json:"art,omitempty"`
 	Length float64 `json:"length,omitempty"`
+	// Videos are the formats of a film's versions: a page tells from them whether
+	// its browser plays it as it is.
+	Videos []Video `json:"videos,omitempty"`
+}
+
+// Video is the video of one version of a film.
+type Video struct {
+	Codec    string `json:"codec"`
+	Profile  string `json:"profile,omitempty"`
+	BitDepth int    `json:"bitDepth,omitempty"`
+	Range    string `json:"range,omitempty"`
 }
 
 // Entry is a media in the queue.

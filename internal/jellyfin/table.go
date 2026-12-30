@@ -57,6 +57,9 @@ type Seat struct {
 	// Slow is a joined app that Jellyfin converts for, slower than it plays: it
 	// will keep stopping. Another app, or another browser, plays the file as it is.
 	Slow bool `json:"slow,omitempty"`
+	// Browser is why their browser can't play the film as it is, as their page
+	// tells it: watching it in a Jellyfin tab there, Jellyfin would convert it.
+	Browser string `json:"browser,omitempty"`
 
 	Devices []Device `json:"-"`
 
@@ -264,7 +267,7 @@ func (s *Supervisor) Tick(ctx context.Context, parties map[string]*room.Room) {
 }
 
 func equal(a, b Seat) bool {
-	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind && a.Slow == b.Slow &&
+	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind && a.Slow == b.Slow && a.Browser == b.Browser &&
 		slices.EqualFunc(a.Devices, b.Devices, func(x, y Device) bool { return x.ID == y.ID && x.Name == y.Name })
 }
 
@@ -294,6 +297,20 @@ func (s *Supervisor) Seats(id string) []Seat {
 // Choose sets the app someone watches in: a device's name, or nothing.
 func (s *Supervisor) Choose(ctx context.Context, id string, r *room.Room, user, name, want string) {
 	s.ChooseSession(ctx, id, r, user, name, want, "")
+}
+
+// Browser notes what someone's page says of its browser and the film: why it
+// would be converted there, or nothing.
+func (s *Supervisor) Browser(id string, r *room.Room, user, name, why string) {
+	t := s.table(id, r)
+	t.mu.Lock()
+	seat := t.seat(user, name)
+	same := seat.Browser == why
+	seat.Browser = why
+	t.mu.Unlock()
+	if !same {
+		s.Changed(id, t.list())
+	}
 }
 
 // ChooseSession is Choose for one app among several with the same name.

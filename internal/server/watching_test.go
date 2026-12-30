@@ -35,7 +35,10 @@ func TestGoOnWithWhatSomeoneWatches(t *testing.T) {
 		case path == "Devices":
 			io.WriteString(w, "[]")
 		case path == "Items" && q.Get("item") == "e1":
-			json.NewEncoder(w).Encode([]jellyfin.Found{{ID: "e1", Type: "Episode", Title: "S01E01 One", By: "Show", Length: 1500 * 10_000_000}})
+			json.NewEncoder(w).Encode([]jellyfin.Found{{
+				ID: "e1", Type: "Episode", Title: "S01E01 One", By: "Show", Length: 1500 * 10_000_000,
+				Videos: []room.Video{{Codec: "hevc", Profile: "Main 10", BitDepth: 10, Range: "DOVIWithHDR10"}},
+			}})
 		case path == "Items":
 			io.WriteString(w, "[]")
 		case r.Method == http.MethodPost && path == "Groups/g":
@@ -86,6 +89,28 @@ func TestGoOnWithWhatSomeoneWatches(t *testing.T) {
 	})
 	if code := take("ann", "Shield"); code != http.StatusConflict {
 		t.Fatalf("twice: %d", code)
+	}
+	// Pages learn the film's video, and tell what their browser makes of it.
+	if v := srv.store.Party(id).State().Media.Videos; len(v) != 1 || v[0].Range != "DOVIWithHDR10" || v[0].BitDepth != 10 {
+		t.Fatalf("the film's video: %+v", v)
+	}
+	browser := func(text string) string {
+		s.call("bob", "POST", "/api/parties/"+id+"/do", map[string]any{"do": "browser", "member": "member-bob", "text": text})
+		for _, x := range srv.films.Seats(id) {
+			if x.User == "demo-bob" {
+				return x.Browser
+			}
+		}
+		return "no seat"
+	}
+	if got := browser("10-bit HEVC video"); got != "10-bit HEVC video" {
+		t.Fatalf("bob's browser: %q", got)
+	}
+	if got := browser("<b>hi</b>"); got != "10-bit HEVC video" {
+		t.Fatalf("anything goes: %q", got)
+	}
+	if got := browser(""); got != "" {
+		t.Fatalf("not cleared: %q", got)
 	}
 	srv.films.Tick(t.Context(), srv.store.Parties())
 	mu.Lock()

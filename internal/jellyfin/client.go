@@ -50,6 +50,7 @@ type Found struct {
 	ID, Type, Title, By string
 	Length              int64
 	Year                int
+	Videos              []room.Video
 }
 
 // Memory is how far someone is in a title.
@@ -78,6 +79,7 @@ func (f Found) Media(public string) room.Media {
 		Title:  f.Title,
 		By:     f.By,
 		Length: float64(f.Length) / ticks,
+		Videos: f.Videos,
 		Art:    public + "/Items/" + f.ID + "/Images/Primary?maxHeight=360",
 	}
 	if m.By == "" && f.Year > 0 {
