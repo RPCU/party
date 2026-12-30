@@ -736,3 +736,28 @@ func TestConverting(t *testing.T) {
 		t.Fatal("the phone in use is fast, yet slow")
 	}
 }
+
+func TestConvertsForTheChosenApp(t *testing.T) {
+	why := func(s string) *string { return &s }
+	now := time.Date(2026, 12, 30, 18, 0, 0, 0, time.UTC)
+	x := &Seat{Status: "waiting", Want: "Shield", Devices: []Device{
+		{ID: "tv", Name: "Shield", Converts: why("a bitrate above its quality setting")},
+		{ID: "pc", Name: "Firefox", Converts: why("HEVC video")},
+		{ID: "old", Name: "Phone"}, // never said what it plays
+	}}
+	if x.converting(now); x.Converts != "a bitrate above its quality setting" {
+		t.Fatalf("before it joined: %q", x.Converts)
+	}
+	x.Status, x.session = "joined", "pc" // another app took the seat
+	if x.converting(now); x.Converts != "HEVC video" {
+		t.Fatalf("the app in use: %q", x.Converts)
+	}
+	x.Devices[1].Converts = why("")
+	if x.converting(now); x.Converts != "" {
+		t.Fatalf("plays it as it is, yet: %q", x.Converts)
+	}
+	x.session, x.Want = "old", "Phone"
+	if x.converting(now); x.Converts != "" {
+		t.Fatalf("unknown, yet: %q", x.Converts)
+	}
+}

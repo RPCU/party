@@ -11,6 +11,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Controller.SyncPlay;
 using MediaBrowser.Controller.SyncPlay.PlaybackRequests;
@@ -19,6 +20,7 @@ using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
 using MediaBrowser.Model.SyncPlay;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 
@@ -31,7 +33,7 @@ public record Account(Guid Id, string Name);
 public record State(string Name, bool Works);
 
 /// <summary>An open app. Told is where it said it was, Age milliseconds ago; Position is Jellyfin's guess for now.</summary>
-public record Device(string Id, string App, string Name, Guid? Playing, long? Position, bool Paused, long? Told, long Age, double? Speed = null);
+public record Device(string Id, string App, string Name, Guid? Playing, long? Position, bool Paused, long? Told, long Age, double? Speed = null, string? Converts = null);
 
 /// <summary>A group, with where it is and in what.</summary>
 public record Shared(Guid GroupId, GroupStateType State, IReadOnlyList<string> Participants, long? Position, Guid? Item);
@@ -86,7 +88,7 @@ public sealed class PartyKeyAttribute : Attribute, IAuthorizationFilter
 [PartyKey]
 [ApiExplorerSettings(IgnoreApi = true)]
 [Route("PartyBridge")]
-public class BridgeController(ISessionManager sessions, ISyncPlayManager groups, IUserManager users, ILibraryManager library, IUserDataManager memories, IApplicationPaths paths) : ControllerBase
+public class BridgeController(ISessionManager sessions, ISyncPlayManager groups, IUserManager users, ILibraryManager library, IUserDataManager memories, IApplicationPaths paths, IMediaSourceManager sources, IMediaEncoder encoder, ILogger<BridgeController> logger) : ControllerBase
 {
     // Links made by older versions of the sign-in plugin name its provider, not
     // the issuer: they count for this provider only.
@@ -159,12 +161,36 @@ public class BridgeController(ISessionManager sessions, ISyncPlayManager groups,
         ? new State(user.Username, !user.HasPermission(PermissionKind.IsDisabled))
         : new State(string.Empty, false);
 
-    /// <summary>The apps someone has open.</summary>
+    /// <summary>The apps someone has open. With an item: whether Jellyfin would convert its video for each.</summary>
     [HttpGet("Devices")]
-    public IEnumerable<Device> Devices([FromQuery, Required] Guid user) => sessions.Sessions
-        .Where(s => user != Guid.Empty && s.UserId == user && s.SessionControllers.Any(c => c.IsSessionActive))
-        .Select(s => (s, Told: Reports.Of(s.Id)))
-        .Select(x => new Device(x.s.Id, x.s.Client, x.s.DeviceName, x.s.NowPlayingItem?.Id, x.s.PlayState?.PositionTicks, x.s.PlayState?.IsPaused ?? false, x.Told?.Position, x.Told?.Age ?? 0, Speed(x.s)));
+    public IEnumerable<Device> Devices([FromQuery, Required] Guid user, [FromQuery] Guid? item)
+    {
+        var film = item is { } id && id != Guid.Empty ? library.GetItemById(id) : null;
+        return sessions.Sessions
+            .Where(s => user != Guid.Empty && s.UserId == user && s.SessionControllers.Any(c => c.IsSessionActive))
+            .Select(s => (s, Told: Reports.Of(s.Id)))
+            .Select(x => new Device(x.s.Id, x.s.Client, x.s.DeviceName, x.s.NowPlayingItem?.Id, x.s.PlayState?.PositionTicks, x.s.PlayState?.IsPaused ?? false, x.Told?.Position, x.Told?.Age ?? 0, Speed(x.s), Converts(x.s, film)))
+            .ToList();
+    }
+
+    /// <summary>Why Jellyfin would convert a film's video for an app, by what the app last said it plays.</summary>
+    private string? Converts(SessionInfo s, BaseItem? film)
+    {
+        if (film is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return Profiles.Converts(paths, s, film, sources, encoder, logger);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            logger.LogInformation(e, "Can't tell whether {App} plays {Item} as it is", s.Client, film.Id);
+            return null;
+        }
+    }
 
     /// <summary>How fast Jellyfin converts the video an app plays, 1 being real time; nothing when it plays the file as it is.</summary>
     private double? Speed(SessionInfo s)

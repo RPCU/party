@@ -68,6 +68,7 @@ public sealed class Registrator : IPluginServiceRegistrator
             {
                 o.Filters.Add<PairedFiles>();
                 o.Filters.Add<Reports>();
+                o.Filters.Add<Profiles>();
             }))
             .AddSingleton<IStartupFilter, PageButton>();
 }

@@ -97,7 +97,7 @@ func (s *Supervisor) Test(ctx context.Context, id string, real *room.Room, user,
 	if err != nil {
 		return err
 	}
-	devices, err := s.Client.Devices(ctx, a.ID)
+	devices, err := s.Client.Devices(ctx, a.ID, "")
 	if err != nil {
 		return err
 	}
@@ -300,7 +300,7 @@ func (s *Supervisor) finish(ctx context.Context, t *Trial, user string) {
 	}
 	for range 25 { // its last word would overwrite their place in the film
 		time.Sleep(200 * time.Millisecond)
-		list, err := s.Client.Devices(ctx, x.account)
+		list, err := s.Client.Devices(ctx, x.account, "")
 		open := false
 		for _, y := range list {
 			open = open || (y.ID == d.ID && y.Playing != "")
