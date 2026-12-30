@@ -60,6 +60,9 @@ type Seat struct {
 	// Browser is why their browser can't play the film as it is, as their page
 	// tells it: watching it in a Jellyfin tab there, Jellyfin would convert it.
 	Browser string `json:"browser,omitempty"`
+	// Converts is why Jellyfin would convert the film for the app they chose, by
+	// what it last said it plays (any app that played something before).
+	Converts string `json:"converts,omitempty"`
 
 	Devices []Device `json:"-"`
 
@@ -267,7 +270,7 @@ func (s *Supervisor) Tick(ctx context.Context, parties map[string]*room.Room) {
 }
 
 func equal(a, b Seat) bool {
-	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind && a.Slow == b.Slow && a.Browser == b.Browser &&
+	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind && a.Slow == b.Slow && a.Browser == b.Browser && a.Converts == b.Converts &&
 		slices.EqualFunc(a.Devices, b.Devices, func(x, y Device) bool { return x.ID == y.ID && x.Name == y.Name })
 }
 
@@ -413,7 +416,7 @@ func (s *Supervisor) look(ctx context.Context, t *table, film string) {
 				}
 				account, login = a.ID, a.Name
 			}
-			devices, err := s.Client.Devices(ctx, account)
+			devices, err := s.Client.Devices(ctx, account, film)
 			if err != nil { // Jellyfin restarts: keep what is known
 				t.mu.Lock()
 				t.down = time.Now()
@@ -1269,6 +1272,13 @@ func (x *Seat) converting(now time.Time) {
 	for _, d := range x.Devices {
 		if x.Status == "joined" && d.ID == x.session && d.Speed != nil && *d.Speed < crawling {
 			slow = true
+		}
+	}
+	// The app in use, or else the one they chose, before it joined.
+	x.Converts = ""
+	for _, d := range x.Devices {
+		if d.Converts != nil && *d.Converts != "" && (d.ID == x.session || (x.session == "" && x.Want != "" && d.Name == x.Want)) {
+			x.Converts = *d.Converts
 		}
 	}
 	switch {

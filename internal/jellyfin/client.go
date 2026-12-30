@@ -43,6 +43,9 @@ type Device struct {
 	// Speed is how fast Jellyfin converts its video, 1 being real time: nil when
 	// it plays the file as it is, or with an older bridge.
 	Speed *float64
+	// Converts is why Jellyfin would convert the party's film for it, by what it
+	// last said it plays: "" when it would play it as it is, nil when unknown.
+	Converts *string
 }
 
 // Found is a search result.
@@ -185,10 +188,15 @@ func (c *Client) User(ctx context.Context, id string) (Account, bool, error) {
 	return Account{ID: id, Name: u.Name}, u.Works, err
 }
 
-// Devices lists someone's open apps.
-func (c *Client) Devices(ctx context.Context, account string) ([]Device, error) {
+// Devices lists someone's open apps. With an item, it tells whether each would
+// have it converted.
+func (c *Client) Devices(ctx context.Context, account, item string) ([]Device, error) {
 	var d []Device
-	err := c.call(ctx, http.MethodGet, "Devices?user="+url.QueryEscape(account), nil, &d)
+	q := url.Values{"user": {account}}
+	if item != "" {
+		q.Set("item", item)
+	}
+	err := c.call(ctx, http.MethodGet, "Devices?"+q.Encode(), nil, &d)
 	return d, err
 }
 
@@ -201,7 +209,7 @@ type Watched struct {
 
 // Watching lists the films and episodes that someone's open apps play.
 func (c *Client) Watching(ctx context.Context, account string) ([]Watched, error) {
-	devices, err := c.Devices(ctx, account)
+	devices, err := c.Devices(ctx, account, "")
 	if err != nil {
 		return nil, err
 	}

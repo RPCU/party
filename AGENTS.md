@@ -58,9 +58,15 @@ minute of a video.
 - Whether a browser plays a film as it is: `web/static/convert.js` (the party page,
   per person before play: `Seat.Browser`) and `converts` in `jellyfin-bridge/button.js`
   (film pages) hold the same rules, copied from Jellyfin Web's device profile: change
-  both together, and check them again when Jellyfin Web changes. No app sends its
-  profile to Jellyfin, so the server can't tell for anyone. `Seat.Slow` is the real
-  conversion, measured while it plays.
+  both together, and check them again when Jellyfin Web changes.
+- Apps only say what they play when they start something (`PlaybackInfo`):
+  `Profiles.cs` keeps each device's last profile and bitrate limit (on disk,
+  `PartyBridge.profiles.json`) and runs Jellyfin's `StreamBuilder` with it for the
+  party's film: `Device.Converts` → `Seat.Converts`, shown before play. Only the
+  video counts; Dolby Vision with an HDR10/SDR layer that the app plays is not a
+  conversion (Jellyfin drops Dolby Vision and keeps the video). A device that
+  never played anything is unknown. `Seat.Slow` is the real conversion, measured
+  while it plays.
 - The plugin is built against one Jellyfin version: rebuild it with each upgrade,
   before Jellyfin itself is upgraded.
 - In Jellyfin, "resume" sometimes needs saying twice (the second one stops

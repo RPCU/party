@@ -946,10 +946,16 @@ class Party {
       this.send('browser', { text: why }).catch(() => { this.browserKey = '' })
     }
     const playing = this.s.playing && this.s.running
-    if (why && !playing) this.note('browser', 'warn', `This browser can't play this film's ${why} as it is. In a Jellyfin tab here, Jellyfin would convert it while it plays, and the party would keep waiting for you. Watch it on your TV or in Jellyfin Media Player instead.`, h('a', { className: 'btn', href: 'https://jellyfin.org/downloads/clients/', target: '_blank', rel: 'noopener' }, 'Get an app'))
+    const get = h('a', { className: 'btn', href: 'https://jellyfin.org/downloads/clients/', target: '_blank', rel: 'noopener' }, 'Get an app')
+    // What the chosen app said it plays, by Jellyfin's own choice, comes first.
+    const own = film && seats.find(x => x.user === me.id && x.converts && !['left', 'shut', 'denied'].includes(x.status))
+    if (own && !playing) {
+      const capped = /quality setting/.test(own.converts)
+      this.note('browser', 'warn', `Jellyfin would convert this film for ${own.device || mine?.want || 'your app'}, because of ${own.converts}, and the party may keep waiting for you. ${capped ? 'Set its streaming quality to the highest in its settings, or watch' : 'Watch'} it in another app${capped ? '' : ', like Jellyfin Media Player or Jellyfin on your TV'}.`, capped ? null : get)
+    } else if (why && !playing) this.note('browser', 'warn', `This browser can't play this film's ${why} as it is. In a Jellyfin tab here, Jellyfin would convert it while it plays, and the party would keep waiting for you. Watch it on your TV or in Jellyfin Media Player instead.`, get)
     else this.note('browser')
-    const others = [...new Set(seats.filter(x => x.browser && x.user !== me.id && !['left', 'shut', 'denied'].includes(x.status)).map(x => x.name))]
-    if (film && others.length && !playing) this.note('browsers', 'warn', `${others.join(', ')} would watch in a browser that can't play this film as it is: Jellyfin would convert it, and the party may keep waiting.`)
+    const others = [...new Set(seats.filter(x => (x.converts || x.browser) && x.user !== me.id && !['left', 'shut', 'denied'].includes(x.status)).map(x => x.name))]
+    if (film && others.length && !playing) this.note('browsers', 'warn', `Jellyfin would convert this film for ${others.join(', ')}: their app or browser can't play it as it is, and the party may keep waiting.`)
     else this.note('browsers')
   }
 
@@ -970,7 +976,7 @@ class Party {
     }
     if (film) for (const x of this.films?.seats ?? []) all.set(x.user, { ...x, state: x.status })
     this.ui.people.replaceChildren(...[...all.values()].map(x => {
-      const [tone, text] = this.s.media ? (x.state === 'joined' && x.slow && ['warn', 'Too slow to convert']) || (x.browser && !(this.s.playing && this.s.running) && ['warn', 'Browser converts']) || (x.state === 'joined' && health(x)) || labels[x.state] || ['', ''] : ['good', 'Here']
+      const [tone, text] = this.s.media ? (x.state === 'joined' && x.slow && ['warn', 'Too slow to convert']) || ((x.converts || x.browser) && !(this.s.playing && this.s.running) && ['warn', 'Would convert']) || (x.state === 'joined' && health(x)) || labels[x.state] || ['', ''] : ['good', 'Here']
       const where = x.device && x.device !== 'Browser' ? x.device : ''
       return h('div', { className: 'row' }, h('span', { className: 'txt' }, h('b', {}, x.name + (x.user === me.id ? ' (you)' : '')), h('small', {}, [x.user === this.s.host ? 'Host' : '', where].filter(Boolean).join(' · '))), h('span', { className: `pill ${tone}` }, text))
     }))

@@ -29,8 +29,13 @@ func TestGoOnWithWhatSomeoneWatches(t *testing.T) {
 			name := strings.TrimPrefix(q.Get("subject"), "demo-")
 			json.NewEncoder(w).Encode(jellyfin.Account{ID: name, Name: name})
 		case path == "Devices" && q.Get("user") == "ann":
+			var capped *string
+			if q.Get("item") == "e1" { // asked about the party's film
+				capped = new(string)
+				*capped = "a bitrate above its quality setting"
+			}
 			json.NewEncoder(w).Encode([]jellyfin.Device{
-				{ID: "s1", App: "Moonfin", Name: "Shield", Playing: "e1", Position: &at}, {ID: "s2", Name: "Phone"}, {ID: "s3", Name: "Radio", Playing: "song"},
+				{ID: "s1", App: "Moonfin", Name: "Shield", Playing: "e1", Position: &at, Converts: capped}, {ID: "s2", Name: "Phone"}, {ID: "s3", Name: "Radio", Playing: "song"},
 			})
 		case path == "Devices":
 			io.WriteString(w, "[]")
@@ -111,6 +116,17 @@ func TestGoOnWithWhatSomeoneWatches(t *testing.T) {
 	}
 	if got := browser(""); got != "" {
 		t.Fatalf("not cleared: %q", got)
+	}
+	// What ann's Shield last said it plays: the film would be converted there.
+	srv.films.Tick(t.Context(), srv.store.Parties())
+	var conv string
+	for _, x := range srv.films.Seats(id) {
+		if x.User == "demo-ann" {
+			conv = x.Converts
+		}
+	}
+	if conv != "a bitrate above its quality setting" {
+		t.Fatalf("ann's app: %q", conv)
 	}
 	srv.films.Tick(t.Context(), srv.store.Parties())
 	mu.Lock()
