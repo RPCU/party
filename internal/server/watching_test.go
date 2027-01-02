@@ -35,7 +35,16 @@ func TestGoOnWithWhatSomeoneWatches(t *testing.T) {
 				*capped = "a bitrate above its quality setting"
 			}
 			json.NewEncoder(w).Encode([]jellyfin.Device{
-				{ID: "s1", App: "Moonfin", Name: "Shield", Playing: "e1", Position: &at, Converts: capped}, {ID: "s2", Name: "Phone"}, {ID: "s3", Name: "Radio", Playing: "song"},
+				{
+					ID:       "s1",
+					App:      "Moonfin",
+					Name:     "Shield",
+					Playing:  "e1",
+					Position: &at,
+					Converts: capped,
+				},
+				{ID: "s2", Name: "Phone"},
+				{ID: "s3", Name: "Radio", Playing: "song"},
 			})
 		case path == "Devices":
 			io.WriteString(w, "[]")

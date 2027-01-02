@@ -270,7 +270,10 @@ func (s *Supervisor) Tick(ctx context.Context, parties map[string]*room.Room) {
 }
 
 func equal(a, b Seat) bool {
-	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind && a.Slow == b.Slow && a.Browser == b.Browser && a.Converts == b.Converts &&
+	return a.User == b.User && a.Want == b.Want && a.Device == b.Device && a.Status == b.Status && a.Health == b.Health && a.Behind == b.Behind &&
+		a.Slow == b.Slow &&
+		a.Browser == b.Browser &&
+		a.Converts == b.Converts &&
 		slices.EqualFunc(a.Devices, b.Devices, func(x, y Device) bool { return x.ID == y.ID && x.Name == y.Name })
 }
 
